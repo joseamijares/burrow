@@ -157,8 +157,15 @@ struct OverviewView: View {
         if let stale = model.dev?.staleWorktrees, !stale.isEmpty {
             out.append(Finding(id: "wt", text: "\(Fmt.plural(stale.count, "worktree")) untouched for 30+ days · \(Fmt.bytes(stale.reduce(0) { $0 + $1.bytes }))", action: link("Review") { model.tab = .developer }))
         }
-        if let broken = model.dev?.launchAgents.filter({ !$0.exists && !$0.isBurrows }), !broken.isEmpty {
-            out.append(Finding(id: "la", text: "\(Fmt.plural(broken.count, "login item")) \(broken.count == 1 ? "points" : "point") to a program that is gone", action: link("Review") { model.tab = .developer }))
+        // Login items knows more (apps and helpers too); Developer's launch agents stand in until it has looked.
+        let gone = model.startup?.broken.count ?? model.dev?.launchAgents.filter({ !$0.exists && !$0.isBurrows }).count ?? 0
+        if gone > 0 {
+            out.append(Finding(id: "la", text: "\(Fmt.plural(gone, "login item")) \(gone == 1 ? "points" : "point") to something that is gone or in the Trash", action: link("Review") { model.tab = .startup }))
+        }
+        if let r = model.optimize, r.isRecent, r.count(.attention) + r.count(.failed) + r.runaways.count > 0 {
+            let n = r.count(.attention) + r.count(.failed) + r.runaways.count
+            out.append(Finding(id: "opt", text: "Optimize found \(Fmt.plural(n, "thing")) that \(n == 1 ? "needs" : "need") you · \((r.tasks(.attention).map(\.name) + r.runaways.map(\.name)).prefix(2).joined(separator: ", "))",
+                               action: link("Review") { model.tab = .optimize }))
         }
         if let inst = model.old?.filter({ $0.kind == .installer }), !inst.isEmpty {
             out.append(Finding(id: "inst", text: "\(Fmt.plural(inst.count, "installer")) in Downloads, Desktop and Documents · \(Fmt.bytes(inst.reduce(0) { $0 + $1.size }))", action: link("Review") { model.tab = .files }))

@@ -4,7 +4,7 @@ import SwiftUI
 import UserNotifications
 
 /// Burrow for Mac: a Mac cleaner and health monitor on top of Mole (`mo`).
-/// The window has the eight tabs; the menu bar panel keeps running when the
+/// The window has the nine tabs; the menu bar panel keeps running when the
 /// window is closed. It updates itself with Sparkle (Updates in BurrowFeature).
 @main
 struct BurrowApp: App {
@@ -12,7 +12,7 @@ struct BurrowApp: App {
 
     var body: some Scene {
         Window("Burrow", id: "main") {
-            RootView(model: delegate.model)
+            RootView(model: delegate.model, updates: delegate.updates)
                 .frame(minWidth: 1060, minHeight: 640)
                 .background(WindowOpener(model: delegate.model))
         }

@@ -16,18 +16,26 @@ Requires macOS 14 or later. Universal (Apple silicon and Intel). Signed with a D
 
 ## What it does
 
-| Tab | What it does |
+Every page sits in the sidebar, grouped by what you're after.
+
+| Page | What it does |
 | --- | --- |
 | **Overview** | How much you can get back, your disk, memory and CPU, and a few things worth a look |
-| **Clean** | Mole's safe caches, logs and browser data. Untick anything to keep it |
-| **Apps** | Every app, with its size and when you last opened it. Uninstall lists every leftover first |
-| **Tools** | Homebrew, npm, pipx, uv, cargo and nvm installs |
-| **Old files** | Installers and large files you haven't opened in months |
-| **Developer** | Old git worktrees, build folders, coding-agent folders and launch agents |
-| **Monitor** | Memory by app, processes, network and battery |
-| **Schedule** | A weekly clean that runs even when Burrow is closed, and a history of everything it did |
+| **Free up space** | |
+| Clean | Mole's safe caches, logs and browser data. Untick anything to keep it |
+| Old files | Installers and large files you haven't opened in months |
+| Developer | Old git worktrees, build folders and coding-agent folders |
+| Apps | Every app, with its size and when you last opened it. Uninstall lists every leftover first |
+| **Speed up** | |
+| Processes | Everything running, live, grouped by who owns it: coding-agent sessions (Claude Code, Codex, Gemini CLI) with their MCP servers, processes they left behind, apps, background commands and macOS. Stop asks first |
+| Login items | Everything that starts at login or startup: apps, their helpers, background agents and system services, with what's running now and anything pointing to an app that's gone |
+| Optimize | Mole's maintenance pass, previewed first: caches, app states, login items, Spotlight |
+| Monitor | Memory by app, network and battery |
+| **Manage** | |
+| Tools | Homebrew, npm, pipx, uv, cargo and nvm installs |
+| Schedule | A weekly clean that runs even when Burrow is closed, and a history of everything it did |
 
-It also lives in the menu bar. ⌘1–⌘8 switch tabs and ⌘R scans again.
+It also lives in the menu bar. ⌘1–⌘0 switch pages and ⌘R scans again.
 
 ## Safety
 

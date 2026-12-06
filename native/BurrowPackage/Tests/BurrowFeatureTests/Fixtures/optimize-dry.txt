@@ -1,0 +1,53 @@
+
+Optimize
+○ DRY RUN MODE, No files will be modified
+
+⚙ System  13/18 GB RAM | 396/460 GB Disk | Uptime 1d
+◎ Memory is tight · Example Browser Helper (Renderer) ×30 2.10GB · Example Editor ×9 917.1MB
+
+Performance diagnosis
+  ◎ Example Helper has burned 6h CPU over 21h of runtime (~31% sustained)
+  ⊙ Sustained for its whole lifetime; if it is not doing real work: kill -TERM 4242
+
+➤ Finder Cache Refresh
+  ○ QuickLook thumbnails refreshed
+  ○ Icon services cache rebuilt
+@@burrow cache_refresh applied
+
+➤ App State Cleanup
+  ○ App saved states optimized
+@@burrow saved_state_cleanup unchanged
+
+➤ Network Cache Refresh
+  ○ DNS cache refresh skipped, active VPN detected
+@@burrow network_optimization skipped
+
+➤ Spotlight Optimization
+  ○ Spotlight index already optimal
+@@burrow spotlight_index_optimize skipped
+
+➤ Periodic Maintenance
+  ○ Periodic maintenance skipped (not available on this macOS version)
+@@burrow periodic_maintenance unavailable
+
+➤ Shared File Lists
+  - Shared file lists not readable (check directory permissions and Full Disk Access)
+@@burrow shared_file_list_repair unavailable
+
+➤ Login Items
+  ◎ Broken login item: Old App (app not found)
+  ◎ Broken login item: Another App (app not found)
+  ◎ 2 broken login item(s) · remove via System Settings > General > Login Items
+@@burrow login_items_audit attention
+
+➤ Quarantine Database Cleanup
+  ○ Quarantine database already clean
+@@burrow quarantine_cleanup unchanged
+
+======================================================================
+Dry Run Complete, No Changes Made
+Would apply 1 optimizations
+2 unchanged | 3 skipped | 2 unavailable | 1 need attention
+Run without --dry-run to apply these changes
+======================================================================
+

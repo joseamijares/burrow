@@ -4,11 +4,38 @@ import SwiftUI
 @preconcurrency import UserNotifications
 
 public enum Tab: String, CaseIterable, Identifiable, Sendable {
-    case overview, clean, apps, tools, files, developer, monitor, schedule
+    // In sidebar order: the shortcuts follow it.
+    case overview, clean, files, developer, apps, processes, startup, optimize, monitor, tools, schedule
     public var id: String { rawValue }
+
+    /// The sidebar's sections. Overview sits above them on its own.
+    public enum Section: String, CaseIterable, Sendable {
+        case space = "Free up space", speed = "Speed up", manage = "Manage"
+        public var tabs: [Tab] { Tab.allCases.filter { $0.section == self } }
+    }
+    public var section: Section? {
+        switch self {
+        case .overview: nil
+        case .clean, .files, .developer, .apps: .space
+        case .processes, .startup, .optimize, .monitor: .speed
+        case .tools, .schedule: .manage
+        }
+    }
+    public var icon: String {
+        switch self {
+        case .overview: "square.grid.2x2"; case .clean: "sparkles"; case .files: "doc"; case .developer: "hammer"
+        case .apps: "app"; case .processes: "cpu"; case .startup: "power"; case .optimize: "bolt"; case .monitor: "waveform.path.ecg"
+        case .tools: "wrench.and.screwdriver"; case .schedule: "calendar"
+        }
+    }
+    /// ⌘1…⌘9, then ⌘0 for the tenth. The eleventh (Schedule) has none.
+    public var shortcut: Character? {
+        guard let i = Self.allCases.firstIndex(of: self), i < 10 else { return nil }
+        return Character(String((i + 1) % 10))
+    }
     public var title: String {
         switch self {
-        case .overview: "Overview"; case .clean: "Clean"; case .apps: "Apps"; case .tools: "Tools"
+        case .overview: "Overview"; case .clean: "Clean"; case .optimize: "Optimize"; case .processes: "Processes"; case .startup: "Login items"; case .apps: "Apps"; case .tools: "Tools"
         case .files: "Old files"; case .developer: "Developer"; case .monitor: "Monitor"; case .schedule: "Schedule"
         }
     }
@@ -24,6 +51,8 @@ struct SavedState: Codable {
     var when: [String: When]?
     var moleLatest: String?
     var moleCheckedAt: Date?
+    var optimize: OptimizeReport?
+    var startup: StartupScan?
 }
 
 /// Everything the window and the menu bar panel show, and every action they offer.
@@ -48,6 +77,14 @@ public final class BurrowModel {
     // Scans
     public var status: MoleStatus?
     public var processes: [ProcessGroup] = []
+    /// The Processes tab's live view; sampled only while that tab is open.
+    public var procs: ProcessSnapshot?
+    public var procSortCPU = false
+    /// Off for the sample model, so snapshots show the sample, not this Mac.
+    @ObservationIgnored public var liveProcesses = true
+    public var procShowAllApps = false
+    /// Agent sessions' working folders, by group id (looked up once per session).
+    public var agentFolders: [String: String] = [:]
     public var scan: CleanScan?
     public var scanFresh = false
     public var scanProgress: String?
@@ -70,6 +107,11 @@ public final class BurrowModel {
     public var devSelected: Set<String> = []
     public var net: NetCheck?
     public var netBusy = false
+    public var optimize: OptimizeReport?
+    /// What starts at login (Login items). Read on the first visit, then on request.
+    public var startup: StartupScan?
+    public var startupLoading = false
+    public var optimizeProgress: String?
 
     // Schedules and history
     public var routinesOn: [String: Bool] = [:]
@@ -131,6 +173,8 @@ public final class BurrowModel {
         scan = s.scan; apps = s.apps; tools = s.tools; old = s.old; dev = s.dev
         when = s.when ?? Self.prototypeSchedules()
         moleLatest = s.moleLatest; moleCheckedAt = s.moleCheckedAt
+        optimize = s.optimize
+        startup = s.startup
         if let scan { excluded = defaultExclusions(scan) }
         oldSelected = Set(oldDefaults)
         devSelected = Set((dev?.buildFolders ?? []).filter { $0.idle >= 14 }.map(\.path))
@@ -155,7 +199,7 @@ public final class BurrowModel {
     }
 
     func save() {
-        let s = SavedState(scan: scan, apps: apps, tools: tools, old: old, dev: dev, when: when, moleLatest: moleLatest, moleCheckedAt: moleCheckedAt)
+        let s = SavedState(scan: scan, apps: apps, tools: tools, old: old, dev: dev, when: when, moleLatest: moleLatest, moleCheckedAt: moleCheckedAt, optimize: optimize, startup: startup)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Paths.state, options: .atomic) }
     }
 
@@ -250,6 +294,7 @@ public final class BurrowModel {
     public var statusLine: String {
         if let busy { return busy }
         if let p = scanProgress { return "Scanning: " + p }
+        if let p = optimizeProgress { return "Optimize: " + p }
         if let scan { return "Last scan " + Fmt.ago(scan.at.timeIntervalSince1970) }
         return ""
     }
@@ -379,6 +424,84 @@ public final class BurrowModel {
                                             paths: keep.map { PlannedPath(path: $0, size: 0) }, confirm: "Add to whitelist", destructive: false)) != nil else { return }
         Mole.keepForever(keep)
         show("Added to the whitelist.")
+    }
+
+    // MARK: Optimize
+
+    /// Mole's optimize dry run: what each task would do. Changes nothing.
+    public func previewOptimize() {
+        guard optimizeProgress == nil else { return }
+        optimizeProgress = "starting Mole…"
+        Task {
+            let r = await Mole.optimizePreview { [weak self] name in
+                Task { @MainActor in if self?.optimizeProgress != nil { self?.optimizeProgress = name } }
+            }
+            optimizeProgress = nil
+            if r.tasks.isEmpty { show("Mole's optimize preview returned nothing. Try mo optimize --dry-run in Terminal."); return }
+            optimize = r
+            save()
+        }
+    }
+
+    /// Runs `mo optimize` for real. Without a terminal Mole can't ask for the admin
+    /// password, so it skips those tasks and runs the rest; Terminal covers the full run.
+    public func runOptimize() async {
+        guard busy == nil, optimizeProgress == nil else { return }
+        let plan = Plan(kind: "optimize", title: "Optimize this Mac?",
+                        body: "Mole refreshes Finder's thumbnail and icon caches and compacts system databases. It deletes for good: corrupted preference and recent-items files, app window states older than 30 days, download history, delivered notifications older than 30 days and usage data older than 90. It also stops Finder writing .DS_Store files on network and USB drives, and removes old App Nap tweaks. Your documents stay. Tasks that need an administrator password are skipped here; run those in Terminal.",
+                        commands: [Mole.optimizeCommand(dryRun: false)], confirm: "Optimize", destructive: false)
+        guard let ok = await ask(plan) else { return }
+        busy = "Optimizing with Mole…"
+        optimizeProgress = "starting Mole…"
+        let r = await ActionRunner.run(ok, timeout: 45 * 60) { [weak self] line in
+            let t = Fmt.stripANSI(line).trimmingCharacters(in: .whitespaces)
+            guard t.hasPrefix("➤"), !t.contains("admin access") else { return }
+            Task { @MainActor in self?.optimizeProgress = String(t.dropFirst()).trimmingCharacters(in: .whitespaces) }
+        }
+        optimizeProgress = nil
+        busy = nil
+        let report = OptimizeReport.parse(r.stdout)
+        if report.tasks.isEmpty {
+            ActionRunner.record("optimize", freed: 0, note: "Mole exited with \(r.code)", code: Int(r.code))
+            history = History.load()
+            show(r.timedOut ? "Optimize took too long and was stopped." : "Optimize did not run: \(r.tail)")
+            return
+        }
+        optimize = report
+        save()
+        let applied = report.count(.applied), failed = report.count(.failed)
+        var note = "\(Fmt.plural(applied, "change"))"
+        if failed > 0 { note += ", \(failed) failed" }
+        if report.adminSkipped { note += ", admin tasks skipped" }
+        ActionRunner.record("optimize", freed: 0, note: note, code: failed > 0 ? Int(r.code) : nil)
+        history = History.load()
+        show(failed > 0 ? "Optimized with \(failed) failed \(failed == 1 ? "task" : "tasks"). See the list." : "Optimized. \(Fmt.plural(applied, "change")) made.")
+        await refreshStatus()
+    }
+
+    public func optimizeInTerminal() async {
+        guard await ask(Plan(kind: "optimize-terminal", title: "Run the full optimize in Terminal?",
+                             body: "Opens Terminal and runs mo optimize there, so Mole can ask for your administrator password for the DNS, network, permission and Spotlight tasks. Burrow doesn't see that password. Come back and preview again afterwards.",
+                             confirm: "Open Terminal", destructive: false)) != nil else { return }
+        if !(await Mole.optimizeInTerminal()) { show("Could not open Terminal. Run mo optimize there yourself.") }
+    }
+
+    /// Stops a process Mole's diagnosis flagged, after checking the pid is still that program.
+    public func stopRunaway(_ p: Runaway) async {
+        let now = await Shell.run("/bin/ps", ["-o", "comm=", "-p", "\(p.pid)"], timeout: 10)
+        let comm = now.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard now.ok, !comm.isEmpty, comm.localizedCaseInsensitiveContains(p.name) || p.name.localizedCaseInsensitiveContains((comm as NSString).lastPathComponent) else {
+            show("Burrow couldn't confirm process \(p.pid) is still \(p.name), so it left it alone. Preview again for a fresh list."); return
+        }
+        guard await ask(Plan(kind: "quit", title: "Stop \(p.name)?", body: "\(p.detail). Burrow asks it to quit (SIGTERM), so it can save first. The app that owns it may start it again.",
+                             confirm: "Stop \(p.name)", destructive: false)) != nil else { return }
+        let r = await Shell.run("/bin/kill", ["-TERM", "\(p.pid)"], timeout: 10)
+        show(r.ok ? "Asked \(p.name) to quit." : "Could not stop \(p.name): \(r.tail)")
+        if r.ok { optimize?.notes.removeAll { $0 == p.detail || $0.contains("kill -TERM \(p.pid)") } ; save() }
+    }
+
+    public func openLoginItems() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!)
     }
 
     // MARK: Mole updates
