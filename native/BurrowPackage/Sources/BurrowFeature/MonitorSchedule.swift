@@ -32,7 +32,12 @@ struct MonitorView: View {
     func processes(_ st: MoleStatus) -> some View {
         let max = model.processes.first?.rss ?? 1
         return VStack(alignment: .leading, spacing: 0) {
-            SectionHead("Using the most memory", st.procs.map { "\($0) processes" } ?? "")
+            SectionHead(title: "Using the most memory") {
+                HStack(spacing: 10) {
+                    Text(st.procs.map { "\($0) processes" } ?? "")
+                    Button("See all, and stop them") { model.tab = .processes }.buttonStyle(LinkButton(size: 13))
+                }
+            }
             if model.processes.isEmpty { Progress(text: "Reading processes…") }
             ForEach(Array(model.processes.enumerated()), id: \.1.id) { i, p in
                 RuledRow {
@@ -240,7 +245,7 @@ struct ConfirmSheet: View {
                 }
                 .frame(maxHeight: 220)
             }
-            if !plan.commands.isEmpty && plan.kind != "clean" && plan.kind != "tool-uninstall" {
+            if !plan.commands.isEmpty && plan.kind != "clean" && plan.kind != "optimize" && plan.kind != "tool-uninstall" {
                 Text(plan.commands.joined(separator: "\n")).font(Typo.mono(11)).foregroundStyle(Ink.muted).textSelection(.enabled)
             }
             HStack(spacing: 12) {
@@ -343,7 +348,7 @@ struct OnboardingView: View {
                 Text("Let Burrow look around").font(Typo.display(52, .heavy)).tracking(-2)
                 Text("Burrow runs Mole and a few macOS tools to measure caches, find old files and clean what you approve. To see Documents, Desktop, Downloads and other apps' data, macOS needs you to turn on Full Disk Access for Burrow. It's asked once: updates keep it.")
                     .font(Typo.body(15)).lineSpacing(8).foregroundStyle(Ink.muted)
-                Text("Nothing is deleted without you seeing the list first. Files go to the Trash; only caches are deleted. Burrow never touches iCloud folders, Photos, Mail, Messages, Keychains, ~/.ssh or .env files.")
+                Text("Nothing is deleted without you seeing the list first. Files go to the Trash; only caches and old system records (Optimize) are deleted for good. Burrow never touches iCloud folders, Photos, Mail, Messages, Keychains, ~/.ssh or .env files.")
                     .font(Typo.body(15)).lineSpacing(8).foregroundStyle(Ink.muted)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("1. Open Privacy & Security → Full Disk Access.")

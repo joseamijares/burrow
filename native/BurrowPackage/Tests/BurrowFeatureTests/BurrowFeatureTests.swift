@@ -325,6 +325,13 @@ final class SnapshotTests: XCTestCase {
                        appearance: scheme == .dark ? .darkAqua : .aqua, to: "\(dir)/burrow-\(tab.rawValue)\(scheme == .dark ? "-dark" : "").png")
             }
         }
+        model.tab = .processes
+        render(RootView(model: model), size: CGSize(width: 1280, height: 2300), appearance: .aqua, to: "\(dir)/burrow-processes-full.png")
+        model.tab = .optimize
+        render(RootView(model: model, updates: Updates(preview: "27.2", available: "27.3")), size: CGSize(width: 1060, height: 640), appearance: .aqua, to: "\(dir)/burrow-optimize-narrow.png")
+        model.moleLatest = "1.75.0"
+        render(UpdateButton(model: model, updates: Updates(preview: "27.2", available: "27.3")).panel, size: CGSize(width: 320, height: 230), appearance: .aqua, to: "\(dir)/burrow-updates.png")
+        model.moleLatest = "1.74.0"
         render(MenuBarPanel(model: model) { _ in }, size: CGSize(width: 320, height: 560), appearance: .aqua, to: "\(dir)/burrow-menubar.png")
         let req = UninstallRequest(app: model.apps![0], items: [
             Leftover(path: "/Applications/zoom.us.app", size: 612e6, group: .app, on: true),
@@ -345,5 +352,133 @@ final class SnapshotTests: XCTestCase {
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+}
+
+// MARK: - Optimize
+
+extension ParserTests {
+    func testOptimizeDryRunWithHook() throws {
+        let r = OptimizeReport.parse(try fixture("optimize-dry.txt"))
+        XCTAssertTrue(r.dryRun)
+        XCTAssertTrue(r.fromMole)
+        XCTAssertFalse(r.adminSkipped)
+        XCTAssertEqual(r.system, "13/18 GB RAM | 396/460 GB Disk | Uptime 1d")
+        XCTAssertEqual(r.tasks.count, 8)
+        XCTAssertEqual(r.tasks.first?.name, "Finder Cache Refresh")
+        XCTAssertEqual(r.tasks.first?.action, "cache_refresh")
+        XCTAssertEqual(r.tasks.first?.lines, ["QuickLook thumbnails refreshed", "Icon services cache rebuilt"])
+        XCTAssertEqual(r.count(.applied), 1)
+        XCTAssertEqual(r.count(.unchanged), 2)
+        XCTAssertEqual(r.count(.skipped), 2)
+        XCTAssertEqual(r.count(.unavailable), 2)
+        XCTAssertEqual(r.count(.attention), 1)
+        // Mole's own outcome wins over the wording ("already optimal" but skipped).
+        XCTAssertEqual(r.tasks.first { $0.name == "Spotlight Optimization" }?.outcome, .skipped)
+        XCTAssertTrue(r.tasks.first { $0.name == "Spotlight Optimization" }?.needsAdmin ?? false)
+        XCTAssertTrue(r.tasks(.attention).first?.isLoginItems ?? false)
+        XCTAssertEqual(r.summary.first, "Dry Run Complete, No Changes Made")
+        XCTAssertTrue(r.summary.contains("Would apply 1 optimizations"))
+        XCTAssertFalse(r.summary.contains { $0.hasPrefix("Run without") })
+        XCTAssertEqual(r.runaways, [Runaway(name: "Example Helper", pid: 4242, detail: "Example Helper has burned 6h CPU over 21h of runtime (~31% sustained)")])
+        XCTAssertEqual(r.shownNotes.count, 2)
+        XCTAssertFalse(r.shownNotes.contains { $0.contains("kill -TERM") })
+    }
+
+    /// A Mole whose internals moved: no hook lines, so Burrow reads the wording.
+    func testOptimizeRunWithoutHook() throws {
+        let r = OptimizeReport.parse(try fixture("optimize-run.txt"))
+        XCTAssertFalse(r.dryRun)
+        XCTAssertFalse(r.fromMole)
+        XCTAssertTrue(r.adminSkipped)
+        XCTAssertEqual(r.tasks.map(\.name), ["Finder Cache Refresh", "App State Cleanup", "Database Optimization", "Spotlight Optimization", "Periodic Maintenance", "Notifications"])
+        XCTAssertEqual(r.tasks.map(\.outcome), [.applied, .applied, .attention, .unchanged, .unavailable, .failed])
+        XCTAssertEqual(r.summary[1], "Applied 2 optimizations, 12.3MB cache cleaned")
+        XCTAssertNil(r.tasks.first?.action)
+    }
+
+    func testOptimizeGuessWording() {
+        XCTAssertEqual(OptimizeReport.guess(["2.1MB cache cleaned"], warned: false, failed: false), .applied)
+        XCTAssertEqual(OptimizeReport.guess(["Quarantine database already clean"], warned: false, failed: false), .unchanged)
+        XCTAssertEqual(OptimizeReport.guess(["No databases found to optimize"], warned: false, failed: false), .unchanged)
+        XCTAssertEqual(OptimizeReport.guess(["Disk verify skipped"], warned: false, failed: false), .skipped)
+    }
+
+    /// The hook through real bash: it reports only inside a script named …/bin/optimize.sh.
+    func testOptimizeHook() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("burrow-hook-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: root.appendingPathComponent("lib/optimize"), withIntermediateDirectories: true)
+        try """
+        if [[ -n "${MOLE_OPTIMIZE_OUTCOMES_LOADED:-}" ]]; then return 0; fi
+        readonly MOLE_OPTIMIZE_OUTCOMES_LOADED=1
+        MOLE_OPTIMIZE_TASK_OUTCOME=""
+        optimize_task_finish() { MOLE_OPTIMIZE_TASK_OUTCOME=""; }
+        """.write(to: root.appendingPathComponent("lib/optimize/outcomes.sh"), atomically: true, encoding: .utf8)
+        let script = root.appendingPathComponent("bin/optimize.sh")
+        try """
+        #!/bin/bash
+        set -euo pipefail
+        source "$(dirname "$0")/../lib/optimize/outcomes.sh"
+        echo "➤ Task"
+        MOLE_OPTIMIZE_TASK_OUTCOME=applied
+        optimize_task_finish demo_task
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/BurrowFeature/Scripts/optimize-hook.sh")
+        func run(_ exe: String, _ args: [String]) throws -> String {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.arguments = args
+            p.environment = ["BASH_ENV": src.path, "PATH": "/usr/bin:/bin"]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            try p.run()
+            p.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        XCTAssertEqual(try run(script.path, []), "➤ Task\n@@burrow demo_task applied\n")
+        XCTAssertEqual(try run("/bin/bash", ["-c", "echo plain"]), "plain\n")
+    }
+}
+
+/// Runs the installed Mole's optimize preview (changes nothing): `LIVE_MOLE=1 swift test --filter LiveMoleTests`.
+final class LiveMoleTests: XCTestCase {
+    func testOptimizePreview() async throws {
+        guard ProcessInfo.processInfo.environment["LIVE_MOLE"] != nil else { throw XCTSkip("set LIVE_MOLE=1 to run Mole") }
+        Paths.supportOverride = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-live")
+        try Paths.installScripts()
+        let r = await Mole.optimizePreview { _ in }
+        XCTAssertTrue(r.dryRun)
+        XCTAssertGreaterThan(r.tasks.count, 10)
+        XCTAssertTrue(r.fromMole, "the hook didn't report outcomes")
+        let counts = OptimizeTask.Outcome.allCases.map { "\(r.count($0)) \($0.rawValue)" }.joined(separator: ", ")
+        print("LIVE optimize: \(counts) | summary: \(r.summary.joined(separator: " / "))")
+        for t in r.tasks { print("LIVE task: \(t.name) [\(t.action ?? "-")] \(t.outcome.rawValue)") }
+    }
+}
+
+/// Runs a real `mo optimize` the way the Optimize button does (no terminal, so admin
+/// tasks are skipped). It changes this Mac: `LIVE_OPTIMIZE_RUN=1 swift test --filter LiveOptimizeRunTests`.
+final class LiveOptimizeRunTests: XCTestCase {
+    func testOptimizeRun() async throws {
+        guard ProcessInfo.processInfo.environment["LIVE_OPTIMIZE_RUN"] != nil else { throw XCTSkip("set LIVE_OPTIMIZE_RUN=1 to optimize this Mac") }
+        Paths.supportOverride = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-live")
+        try Paths.installScripts()
+        let plan = Plan(kind: "optimize", title: "Optimize", body: "", commands: [Mole.optimizeCommand(dryRun: false)], confirm: "Optimize", destructive: false)
+        let start = Date()
+        let res = await ActionRunner.run(Approved(plan), timeout: 45 * 60)
+        let r = OptimizeReport.parse(res.stdout)
+        print("LIVE run: exit \(res.code), \(Int(Date().timeIntervalSince(start)))s, adminSkipped \(r.adminSkipped), fromMole \(r.fromMole), dryRun \(r.dryRun)")
+        print("LIVE counts: " + OptimizeTask.Outcome.allCases.map { "\(r.count($0)) \($0.rawValue)" }.joined(separator: ", "))
+        print("LIVE summary: " + r.summary.joined(separator: " / "))
+        for t in r.tasks { print("LIVE task: \(t.name) [\(t.action ?? "-")] \(t.outcome.rawValue): \(t.lines.joined(separator: " | "))") }
+        try res.stdout.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("burrow-live/optimize-run.txt"), atomically: true, encoding: .utf8)
+        XCTAssertFalse(r.dryRun)
+        XCTAssertFalse(r.tasks.isEmpty)
     }
 }

@@ -15,11 +15,49 @@ same keychain profile and the same secret names.
 
 ## What it does
 
-- **Window:** eight tabs.
+- **Window:** eleven pages in the sidebar, grouped as Free up space (Clean, Old
+  files, Developer, Apps), Speed up (Processes, Login items, Optimize, Monitor) and Manage
+  (Tools, Schedule), with Overview on top. Each row shows what's waiting: a
+  size, a count, or a dot. The top bar keeps Scan again and an update button
+  (a cyan dot when Burrow or Mole has a newer version; install or check from
+  its popover).
   - **Overview:** what you can get back and the disk bar, then the next
     scheduled clean, what's worth a look, and memory and CPU right now.
   - **Clean:** Mole's dry run. Untick anything to keep it; unticked paths go
     on Mole's whitelist for that one run.
+  - **Optimize:** Mole's `mo optimize` preview, each task with Mole's own
+    outcome (read through `Scripts/optimize-hook.sh`, loaded via `BASH_ENV`
+    for that run only), then one Optimize button. Mole can't ask for the
+    admin password without a terminal, so the admin tasks (DNS, network
+    stack, permissions, Spotlight, periodic maintenance) run from
+    "Run in Terminal".
+  - **Processes:** everything running, live (every 3 seconds while the tab
+    is open), grouped by who owns it, sorted by memory or CPU:
+    - **Coding agents:** each Claude Code, Codex or Gemini CLI session, where
+      it runs (Claude, a terminal) and in which folder, with its MCP servers
+      and tools rolled into it. Stop ends the session and its servers.
+    - **Left behind:** MCP servers and agent tools still running after their
+      session or terminal closed (reparented to launchd), and sessions nothing
+      holds any more. "Stop them" ends them all.
+    - **Apps** with their helpers, **Commands and services** (dev servers,
+      databases; launchd jobs are marked "Restarts on its own"), and **macOS**
+      itself, read-only.
+
+    Stop asks first (SIGTERM, listing every process), checks each pid's start
+    time again so a reused pid is never hit, and offers SIGKILL only for what
+    didn't stop. Only your own processes; never Burrow, Claude (the app) or
+    macOS. Command lines are shown with tokens, keys and passwords hidden.
+  - **Login items:** everything that starts when you log in or the Mac
+    starts up, from macOS's own list (`sfltool dumpbtm`, the one System
+    Settings › Login Items & Extensions shows; about 5–15 seconds to answer):
+    apps that open at login, the helpers apps register, background agents
+    (with their launchd label and what they run) and system services (root
+    daemons). Each shows whether it's running now and its memory, or when it
+    last ran. "Worth a look" lists anything that points to an app in the
+    Trash or a program that's gone. Launch agents in your own Library can be
+    removed (stopped, then moved to the Trash); everything else links to
+    System Settings or shows its file. If macOS doesn't answer, Burrow falls
+    back to the LaunchAgents and LaunchDaemons folders.
   - **Apps:** apps with when you last opened each one. Uninstall shows the
     full leftover checklist.
   - **Tools:** Homebrew, npm, pipx, uv, cargo and nvm installs.
@@ -29,7 +67,7 @@ same keychain profile and the same secret names.
   - **Monitor:** memory, processes, network and battery.
   - **Schedule:** routines, and History.
 
-  Use ⌘1–⌘8 to switch tabs and ⌘R to scan again.
+  Use ⌘1–⌘9 and ⌘0 for the first ten pages, in sidebar order, and ⌘R to scan again.
 - **Menu bar:** what you can get back, free disk, memory pressure, swap, the
   three apps using the most memory, the next clean, and shortcuts. It keeps
   running when the window is closed.

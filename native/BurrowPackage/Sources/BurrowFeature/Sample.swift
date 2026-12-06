@@ -62,12 +62,247 @@ extension BurrowModel {
             Tool(kind: .node, name: "v22.21.0", version: "v22.21.0", installed: now - 100 * 86400, kb: 1778 * 1024, flag: 1, location: ""),
         ]
         m.net = NetCheck(at: Date(), router: 3, dns: 18, internet: 24)
+        m.optimize = OptimizeReport.parse("""
+        ○ DRY RUN MODE, No files will be modified
+        ⚙ System  14/18 GB RAM | 431/494 GB Disk | Uptime 4d
+        ◎ Memory is tight · Google Chrome Helper (Renderer) ×51 3.21GB
+        Performance diagnosis
+          ◎ FontBase Helper has burned 6h CPU over 21h of runtime (~31% sustained)
+          ⊙ Sustained for its whole lifetime; if it is not doing real work: kill -TERM 1119
+        ➤ Finder Cache Refresh
+          ○ QuickLook thumbnails refreshed
+          ○ Icon services cache rebuilt
+        @@burrow cache_refresh applied
+        ➤ App State Cleanup
+          ○ Removed 4 old saved state(s)
+        @@burrow saved_state_cleanup applied
+        ➤ Broken Config Repair
+          ○ All preference files valid
+        @@burrow fix_broken_configs unchanged
+        ➤ Network Cache Refresh
+          ○ DNS cache refreshed
+        @@burrow network_optimization applied
+        ➤ Database Optimization
+          ○ No databases found to optimize
+        @@burrow sqlite_vacuum unchanged
+        ➤ Spotlight Optimization
+          ○ Spotlight index already optimal
+        @@burrow spotlight_index_optimize unchanged
+        ➤ Periodic Maintenance
+          ○ Periodic maintenance skipped (not available on this macOS version)
+        @@burrow periodic_maintenance unavailable
+        ➤ Disk Health
+          ○ Disk verify skipped
+        @@burrow disk_verify skipped
+        ➤ Login Items
+          ◎ Broken login item: Alfred 5 (app not found)
+          ◎ 1 broken login item(s) · remove via System Settings > General > Login Items
+        @@burrow login_items_audit attention
+        ➤ Launch Agents Cleanup
+          ○ Launch Agents all healthy
+        @@burrow launch_agents_cleanup unchanged
+        """, at: Date(timeIntervalSince1970: now - 600))
         m.routinesOn = ["weekly-clean": true]
         m.when = [:]
         m.history = [
             HistoryEntry(t: now - 2 * 86400, kind: "weekly-clean", freed: 4.1 * GB, how: "scheduled", note: nil, code: nil, log: nil),
             HistoryEntry(t: now - 3 * 86400, kind: "uninstall", freed: 820 * MB, how: "manual", note: "Unity Hub, 7 items", code: nil, log: "x.json"),
         ]
+        m.procs = sampleProcesses(home: H)
+        m.liveProcesses = false
+        m.agentFolders = Dictionary(uniqueKeysWithValues: m.procs!.groups(.agent).map { ($0.id, $0.root.pid == 202 ? "~/Documents/site" : "~/Documents/api") })
+        m.startup = sampleStartup(home: H)
         return m
+    }
+
+    /// A made-up `sfltool dumpbtm` for Login items: uid 501's records and the all-users (-2) ones.
+    nonisolated static let sampleBTM = """
+    ========================
+     Records for UID -2 : FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE
+    ========================
+
+     Items:
+
+     #1:
+                     UUID: 00000000-0000-0000-0000-000000000001
+                     Name: ollama
+           Developer Name: (null)
+                     Type: legacy daemon (0x10010)
+                    Flags: [ legacy ] (0x1)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 16.com.example.ollama
+                      URL: /Library/LaunchDaemons/com.example.ollama.plist
+          Executable Path: /opt/homebrew/bin/ollama
+               Generation: 3
+
+    ========================
+     Records for UID 0 : FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000000
+    ========================
+
+     Items:
+
+     #1:
+                     UUID: 00000000-0000-0000-0000-000000000002
+                     Name: Root Only
+                     Type: legacy daemon (0x10010)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 16.com.example.rootonly
+                      URL: /Library/LaunchDaemons/com.example.rootonly.plist
+
+    ========================
+     Records for UID 501 : 11111111-2222-3333-4444-555555555555
+    ========================
+
+     Items:
+
+     #1:
+                     UUID: 00000000-0000-0000-0000-000000000010
+                     Name: Slack
+           Developer Name: Slack Technologies
+                     Type: app (0x2)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 2.com.tinyspeck.slackmacgap
+                      URL: /Applications/Slack.app
+
+     #2:
+                     UUID: 00000000-0000-0000-0000-000000000011
+                     Name: Spotify
+                     Type: app (0x2)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 2.com.spotify.client
+                      URL: /Applications/Spotify.app
+
+     #3:
+                     UUID: 00000000-0000-0000-0000-000000000012
+                     Name: Old Timer
+                     Type: app (0x2)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 2.com.example.oldtimer
+                      URL: /Users/501/.Trash/Old Timer.app
+
+     #4:
+                     UUID: 00000000-0000-0000-0000-000000000013
+                     Name: Password Keeper
+                     Type: app (0x2)
+              Disposition: [disabled, allowed, not notified] (0x2)
+               Identifier: 2.com.example.keeper
+                      URL: /Applications/Password Keeper.app
+
+     #5:
+                     UUID: 00000000-0000-0000-0000-000000000014
+                     Name: Keeper Browser Helper
+                     Type: login item (0x4)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 4.ABCDE.com.example.keeper.helper
+                      URL: Contents/Library/LoginItems/Keeper Browser Helper.app
+        Parent Identifier: 2.com.example.keeper
+
+     #6:
+                     UUID: 00000000-0000-0000-0000-000000000015
+                     Name: KeeperUpdater
+                     Type: agent (0x8)
+              Disposition: [enabled, disallowed, notified] (0xb)
+               Identifier: 8.com.example.keeper.updater
+                      URL: Contents/Library/LaunchAgents/com.example.keeper.updater.plist
+          Executable Path: Contents/MacOS/KeeperUpdater
+                 Last Use: 2026-11-30 09:00:00-06:00
+        Parent Identifier: 2.com.example.keeper
+
+     #7:
+                     UUID: 00000000-0000-0000-0000-000000000016
+                     Name: postgres
+                     Type: legacy agent (0x10008)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 8.homebrew.mxcl.postgresql@17
+                      URL: /Users/501/Library/LaunchAgents/homebrew.mxcl.postgresql@17.plist
+          Executable Path: /opt/homebrew/opt/postgresql@17/bin/postgres
+
+     #8:
+                     UUID: 00000000-0000-0000-0000-000000000017
+                     Name: bash
+                     Type: legacy agent (0x10008)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 8.com.example.daily-report
+                      URL: /Users/501/Library/LaunchAgents/com.example.daily-report.plist
+          Executable Path: /bin/bash
+                 Last Use: 2026-12-04 08:00:00-06:00
+
+     #9:
+                     UUID: 00000000-0000-0000-0000-000000000018
+                     Name: GoogleUpdater
+           Developer Name: Google LLC
+                     Type: legacy agent (0x10008)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 8.com.google.keystone.agent
+                      URL: /Library/LaunchAgents/com.google.keystone.agent.plist
+          Executable Path: /Library/Google/GoogleSoftwareUpdate/GoogleSoftwareUpdate.bundle/Contents/Resources/GoogleSoftwareUpdateAgent.app
+
+     #10:
+                     UUID: 00000000-0000-0000-0000-000000000019
+                     Name: Password Keeper - background tasks
+                     Type: background tasks (0x2000)
+              Disposition: [enabled, allowed, notified] (0xb)
+               Identifier: 8192.com.example.keeper
+                      URL: (null)
+        Parent Identifier: 2.com.example.keeper
+
+     #11:
+                     UUID: 00000000-0000-0000-0000-000000000020
+                     Name: Example Corp
+                     Type: developer (0x20)
+              Disposition: [disabled, allowed, not notified] (0x2)
+               Identifier: Example Corp
+                      URL: (null)
+      Embedded Item Identifiers:
+        #1: 8.com.example.daily-report
+    """
+
+    nonisolated static func sampleStartup(home H: String) -> StartupScan {
+        let jobs: [String: StartupScan.Job] = [
+            H + "/Library/LaunchAgents/homebrew.mxcl.postgresql@17.plist": .init(label: "homebrew.mxcl.postgresql@17", program: "/opt/homebrew/opt/postgresql@17/bin/postgres", restarts: true),
+            H + "/Library/LaunchAgents/com.example.daily-report.plist": .init(label: "com.example.daily-report", program: H + "/bin/daily-report.sh"),
+            "/Library/LaunchDaemons/com.example.ollama.plist": .init(label: "com.example.ollama", program: "/opt/homebrew/bin/ollama", restarts: true),
+        ]
+        var s = StartupScan.parse(sampleBTM, uid: 501, home: H, job: { jobs[$0] }, exists: { !$0.contains("/.Trash/") && !$0.contains("daily-report.sh") })
+        s.at = Date().addingTimeInterval(-600)
+        return s
+    }
+
+    /// A made-up process list for the Processes tab.
+    static func sampleProcesses(home H: String) -> ProcessSnapshot {
+        let t = Date().addingTimeInterval(-3 * 3600)
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "EEE MMM d HH:mm:ss yyyy"
+        let st = f.string(from: t)
+        let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        let helper = "/Applications/Google Chrome.app/Contents/Frameworks/Helper (Renderer).app/Contents/MacOS/Helper (Renderer)"
+        let cc = H + "/Library/Application Support/Claude/claude-code/2.1.0/x/claude.app/Contents/MacOS/claude"
+        let rows: [(Int, Int, Int, Int, Double, String, String)] = [
+            (400, 1, 88, 600_000, 31, "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer", "WindowServer"),
+            (410, 1, 0, 900_000, 4, "/usr/libexec/mds_stores", "mds_stores"),
+            (100, 1, 501, 300_000, 3, chrome, chrome),
+            (101, 100, 501, 2_900_000, 48, helper, helper),
+            (110, 1, 501, 1_400_000, 2, "/Applications/Slack.app/Contents/MacOS/Slack", "Slack"),
+            (120, 1, 501, 650_000, 92, "/Applications/Spotify.app/Contents/MacOS/Spotify", "Spotify"),
+            (200, 1, 501, 900_000, 3, "/Applications/Claude.app/Contents/MacOS/Claude", "Claude"),
+            (201, 200, 501, 700, 0, "/Applications/Claude.app/Contents/Helpers/disclaimer", "disclaimer"),
+            (202, 201, 501, 420_000, 6, cc, cc),
+            (203, 202, 501, 48_000, 0, "/opt/homebrew/bin/node", "npm exec @sentry/mcp-server@latest"),
+            (204, 202, 501, 52_000, 0, "/opt/homebrew/bin/node", "npm exec xcodebuildmcp@latest mcp"),
+            (205, 202, 501, 61_000, 0, "/opt/homebrew/bin/node", "npm exec figma-developer-mcp --stdio"),
+            (300, 1, 501, 80_000, 1, "/Applications/Ghostty.app/Contents/MacOS/ghostty", "ghostty"),
+            (302, 300, 501, 2_000, 0, "/bin/zsh", "-zsh"),
+            (303, 302, 501, 210_000, 1, "/opt/homebrew/bin/codex", "codex"),
+            (304, 303, 501, 52_000, 0, "/opt/homebrew/bin/node", "npm exec xcodebuildmcp@latest mcp"),
+            (310, 300, 501, 2_000, 0, "/bin/zsh", "-zsh"),
+            (311, 310, 501, 380_000, 12, "/opt/homebrew/bin/node", "node \(H)/site/node_modules/.bin/next dev"),
+            (500, 1, 501, 48_000, 0, "/opt/homebrew/bin/node", "npm exec figma-developer-mcp --stdio"),
+            (501, 500, 501, 160_000, 0, "/opt/homebrew/bin/node", "node \(H)/.npm/_npx/2/node_modules/.bin/figma-developer-mcp --stdio"),
+            (502, 1, 501, 90_000, 0, "/opt/homebrew/bin/node", "node \(H)/.npm/_npx/3/node_modules/.bin/playwright-mcp"),
+            (600, 1, 501, 30_000, 0, "/opt/homebrew/opt/postgresql@17/bin/postgres", "postgres -D /opt/homebrew/var/postgresql@17"),
+            (610, 1, 501, 1_100_000, 0, "/opt/homebrew/bin/ollama", "ollama serve"),
+        ]
+        let list = rows.map { "\($0.0) \($0.1) \($0.2) \($0.3) \($0.4) \(st) \($0.6)" }.joined(separator: "\n")
+        let comm = rows.map { "\($0.0) \($0.5)" }.joined(separator: "\n")
+        return ProcessSnapshot.parse(list: list, comm: comm, launchd: "600\t0\thomebrew.mxcl.postgresql@17\n", me: 501, selfPid: 1, home: H)
     }
 }

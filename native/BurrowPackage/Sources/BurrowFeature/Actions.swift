@@ -19,7 +19,7 @@ public struct HistoryEntry: Codable, Hashable, Sendable, Identifiable {
         "weekly-clean": "Weekly safe clean", "clean": "Clean", "project-sweep": "Project sweep reminder", "memory-alert": "Memory alert",
         "network-check": "Network check", "trash-old": "Old files to Trash", "trash-dev": "Build folders to Trash", "worktree": "Worktree to Trash",
         "launch-agent": "Launch agent removed", "uninstall": "App uninstalled", "tool-uninstall": "Tool uninstalled",
-        "trim": "Old agent transcripts to Trash", "flush-dns": "DNS cache flushed",
+        "trim": "Old agent transcripts to Trash", "flush-dns": "DNS cache flushed", "optimize": "Optimize",
     ]
     public var label: String { Self.labels[kind] ?? kind }
 }

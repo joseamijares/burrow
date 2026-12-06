@@ -1,0 +1,32 @@
+
+Optimize
+
+⚙ System  13/18 GB RAM | 396/460 GB Disk | Uptime 1d
+➤ System optimization requires admin access
+  ✓ Skipping sudo-required optimizations: admin access not granted
+
+➤ Finder Cache Refresh
+  ✓ QuickLook thumbnails refreshed
+  ✓ Icon services cache rebuilt
+
+➤ App State Cleanup
+  ✓ Removed 3 old saved state(s)
+
+➤ Database Optimization
+  ◎ Close these apps before database optimization: Mail
+
+➤ Spotlight Optimization
+  ✓ Spotlight index already optimal
+
+➤ Periodic Maintenance
+  ✓ Periodic maintenance skipped (not available on this macOS version)
+
+➤ Notifications
+  ☻ Failed to clean notification database
+
+======================================================================
+Optimization Complete
+Applied 2 optimizations, 12.3MB cache cleaned
+1 unchanged | 1 unavailable | 1 need attention | 1 failed
+Review the warnings above
+======================================================================

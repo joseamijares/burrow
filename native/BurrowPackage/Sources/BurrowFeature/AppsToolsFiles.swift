@@ -307,7 +307,9 @@ struct DeveloperView: View {
     func launchAgents(_ dev: DevScan) -> some View {
         let list = dev.launchAgents.filter { !$0.isBurrows }.sorted { !$0.exists && $1.exists }
         return VStack(alignment: .leading, spacing: 0) {
-            SectionHead("Starts at login", Fmt.plural(list.count, "launch agent"))
+            SectionHead(title: "Starts at login") {
+                Button("See everything that starts at login") { model.tab = .startup }.buttonStyle(LinkButton(size: 13))
+            }
             if list.isEmpty { Empty(text: "No launch agents in ~/Library/LaunchAgents.") }
             ForEach(list) { l in
                 RuledRow {
