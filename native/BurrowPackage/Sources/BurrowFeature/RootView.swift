@@ -33,6 +33,8 @@ public struct RootView: View {
             }
         }
         .background(Ink.paper)
+        // The top bar sits in the title bar, beside the traffic lights (WindowChrome in the app).
+        .ignoresSafeArea(.container, edges: .top)
         .foregroundStyle(Ink.ink)
         .font(Typo.body())
         .overlay(alignment: .bottom) {
@@ -81,10 +83,12 @@ public struct RootView: View {
     }
 }
 
-struct TopBar: View {
+public struct TopBar: View {
+    /// The app moves the traffic lights onto this bar's centre line (WindowChrome).
+    public static let height: CGFloat = 52
     @Bindable var model: BurrowModel
     var updates: Updates?
-    var body: some View {
+    public var body: some View {
         HStack(spacing: 20) {
             HStack(spacing: 9) {
                 TunnelMark()
@@ -103,8 +107,8 @@ struct TopBar: View {
                 HStack(spacing: 12) { UpdateButton(model: model, updates: updates); scan(compact: true) }
             }
         }
-        .padding(.leading, 88).padding(.trailing, 16)
-        .frame(height: 60)
+        .padding(.leading, 92).padding(.trailing, 14)
+        .frame(height: TopBar.height)
     }
 
     @ViewBuilder func scan(compact: Bool) -> some View {
@@ -211,7 +215,7 @@ struct Sidebar: View {
                         ForEach(sec.tabs) { row($0) }
                     }
                 }
-                .padding(EdgeInsets(top: 22, leading: 20, bottom: 10, trailing: 16))
+                .padding(EdgeInsets(top: 18, leading: 20, bottom: 10, trailing: 16))
             }
             .scrollIndicators(.never)
             VStack(alignment: .leading, spacing: 6) {
@@ -303,7 +307,7 @@ struct Page<Content: View, Bar: View>: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) { content }
-                    .padding(.horizontal, 44).padding(.top, 36).padding(.bottom, 40)
+                    .padding(.horizontal, 44).padding(.top, 26).padding(.bottom, 40)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             bar

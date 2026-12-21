@@ -24,18 +24,18 @@ extension BurrowModel {
     }
 
     /// Whether a login item is running now, and the memory it holds (with what it started).
-    func usage(_ i: StartupItem) -> (pid: Int32, rss: Double)? {
+    func usage(_ i: StartupItem) -> (pid: Int32, memory: Double)? {
         guard let s = procs else { return nil }
         if let label = i.label, let pid = s.jobs[label] {
-            if let g = s.groups.first(where: { $0.members.contains { $0.pid == pid } }), g.root.pid == pid { return (pid, g.rss) }
-            return (pid, s.all.first { $0.pid == pid }?.rss ?? 0)
+            if let g = s.groups.first(where: { $0.members.contains { $0.pid == pid } }), g.root.pid == pid { return (pid, g.memory) }
+            return (pid, s.all.first { $0.pid == pid }?.memory ?? 0)
         }
         let target: String? = i.kind == .app || i.kind == .helper ? i.path : i.program
         guard let t = target, t.hasPrefix("/") else { return nil }
         let bundle = t.hasSuffix(".app") ? t + "/" : nil
         let hits = s.all.filter { $0.path == t || (bundle.map($0.path.hasPrefix) ?? false) }
         guard let first = hits.first else { return nil }
-        return (first.pid, hits.reduce(0) { $0 + $1.rss })
+        return (first.pid, hits.reduce(0) { $0 + $1.memory })
     }
 }
 
@@ -72,8 +72,8 @@ struct StartupView: View {
         .task {
             // Running or not, and memory: refreshed while the page is open.
             while !Task.isCancelled && model.liveProcesses {
-                await model.sampleProcesses()
-                try? await Task.sleep(for: .seconds(5))
+                if model.windowVisible { await model.sampleProcesses() }
+                try? await Task.sleep(for: .seconds(NSApp.isActive ? 5 : 15))
             }
         }
     }
@@ -88,7 +88,7 @@ struct StartupView: View {
         guard let s = model.startup else { return "Apps that open when you log in, the helpers they add, and the background agents and services that start with your Mac." }
         let live = s.active.compactMap { model.usage($0) }
         var t = "Apps that open when you log in, the helpers they add, and background agents and services."
-        if model.procs != nil { t += " \(live.count) running now, using \(Fmt.bytes(live.reduce(0) { $0 + $1.rss }))." }
+        if model.procs != nil { t += " \(live.count) running now, using \(Fmt.bytes(live.reduce(0) { $0 + $1.memory }))." }
         t += " Checked \(Fmt.ago(s.at.timeIntervalSince1970))."
         return t
     }
@@ -209,7 +209,7 @@ struct StartupView: View {
     /// Running ones first, biggest first; then the rest by name.
     func sorted(_ items: [StartupItem]) -> [StartupItem] {
         items.sorted { a, b in
-            let x = model.usage(a)?.rss ?? -1, y = model.usage(b)?.rss ?? -1
+            let x = model.usage(a)?.memory ?? -1, y = model.usage(b)?.memory ?? -1
             return x != y ? x > y : a.name.lowercased() < b.name.lowercased()
         }
     }
@@ -218,7 +218,7 @@ struct StartupView: View {
                                          @ViewBuilder label: () -> Label, @ViewBuilder action: () -> Action) -> some View {
         RuledRow(minHeight: 52) {
             Group {
-                if let appIcon, !i.missing { Image(nsImage: NSWorkspace.shared.icon(forFile: appIcon)).resizable() }
+                if let appIcon, !i.missing { Image(nsImage: AppIcons.icon(appIcon)).resizable() }
                 else { Image(systemName: icon ?? "app.dashed").font(.system(size: 14)).foregroundStyle(Ink.muted) }
             }
             .frame(width: 22, height: 22)
@@ -236,7 +236,7 @@ struct StartupView: View {
         else if let u = model.usage(i) {
             HStack(spacing: 8) {
                 Text("Running").font(Typo.body(13)).foregroundStyle(Ink.deepSage)
-                SizeText(bytes: u.rss)
+                SizeText(bytes: u.memory)
             }
         } else if !i.allowed {
             Text("Doesn't run").font(Typo.body(13)).foregroundStyle(Ink.muted2)

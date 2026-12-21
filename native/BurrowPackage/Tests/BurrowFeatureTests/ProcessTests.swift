@@ -196,6 +196,44 @@ final class ProcessTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, keys.count)
     }
 
+    /// Memory is the footprint where macOS gives one (it counts what was compressed or swapped), else what's in RAM.
+    func testFootprintAndParked() {
+        let GB = 1024.0 * 1024 * 1024
+        let rows: [(Int, Int, Int, Int, Double, String, String)] = [
+            (100, 1, 501, 60_000, 0, "/Applications/Bambu.app/Contents/MacOS/Bambu", "Bambu"),
+            (110, 1, 501, 900_000, 2, "/Applications/Slack.app/Contents/MacOS/Slack", "Slack"),
+            (200, 1, 501, 50_000, 0, "/Applications/Claude.app/Contents/MacOS/Claude", "Claude"),
+            (400, 1, 88, 60_000, 4, "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer", "WindowServer"),
+        ]
+        let list = rows.map { "\($0.0) \($0.1) \($0.2) \($0.3) \($0.4) \(t) \($0.6)" }.joined(separator: "\n")
+        let comm = rows.map { "\($0.0) \($0.5)" }.joined(separator: "\n")
+        let s = ProcessSnapshot.parse(list: list, comm: comm, footprint: [100: 3.9 * GB, 110: 1.0 * GB, 200: 4 * GB], me: 501, selfPid: 900, home: home)
+        let bambu = s.groups.first { $0.name == "Bambu" }!
+        XCTAssertEqual(bambu.memory, 3.9 * GB, accuracy: 1)
+        XCTAssertEqual(bambu.resident, 60_000 * 1024, accuracy: 1)
+        XCTAssertTrue(bambu.parked)
+        // Slack is mostly in RAM; Claude is never offered; WindowServer has no footprint and falls back to RAM.
+        XCTAssertEqual(s.parked.map(\.name), ["Bambu"])
+        XCTAssertEqual(s.groups.first { $0.name == "WindowServer" }?.memory, 60_000 * 1024)
+        XCTAssertEqual(s.groups.first?.name, "Claude")
+        XCTAssertEqual(s.maxMemory, 4 * GB, accuracy: 1)
+        // The short list for Overview and Monitor: same figures, and only apps Burrow may quit carry a path.
+        let top = s.top(3)
+        XCTAssertEqual(top.map(\.name), ["Claude", "Bambu", "Slack"])
+        XCTAssertNil(top[0].appPath)
+        XCTAssertEqual(top[1].appPath, "/Applications/Bambu.app")
+    }
+
+    func testStartDate() {
+        let d = ProcessSnapshot.date("Sat Dec 5 09:00:00 2026")
+        XCTAssertEqual(d.map { Calendar.current.dateComponents([.year, .month, .day, .hour], from: $0) },
+                       DateComponents(year: 2026, month: 12, day: 5, hour: 9))
+        XCTAssertNil(ProcessSnapshot.date("nonsense"))
+        let old = snap([(303, 1, 501, 50000, 0, "/opt/homebrew/bin/codex", "codex")]).groups(.agent).first
+        XCTAssertEqual(old?.idle(now: ProcessSnapshot.date("Sun Dec 6 10:00:00 2026")!), true)
+        XCTAssertEqual(old?.idle(now: ProcessSnapshot.date("Sat Dec 5 12:00:00 2026")!), false)
+    }
+
     /// The sidebar lists Overview, then each section in turn; shortcuts must follow that order.
     func testSidebarOrderMatchesShortcuts() {
         let sidebar = [Tab.overview] + Tab.Section.allCases.flatMap(\.tabs)
@@ -208,6 +246,20 @@ final class ProcessTests: XCTestCase {
 /// Reads this Mac's processes (changes nothing), and stops a `sleep` it started itself:
 /// `BURROW_LIVE=1 swift test --filter LiveProcessTests`.
 final class LiveProcessTests: XCTestCase {
+    /// How long one look at every process takes. The Processes tab does this every 3 seconds.
+    func testSnapshotCost() async throws {
+        guard ProcessInfo.processInfo.environment["BURROW_LIVE"] != nil else { throw XCTSkip("set BURROW_LIVE=1") }
+        var times: [Double] = []
+        var n = 0
+        for _ in 0..<5 {
+            let t = Date()
+            n = await Scanners.processSnapshot().all.count
+            times.append(Date().timeIntervalSince(t) * 1000)
+        }
+        print("LIVE snapshot: \(n) processes, ms per look: \(times.map { Int($0) })")
+        XCTAssertLessThan(times.dropFirst().min() ?? 0, 400)
+    }
+
     override func setUpWithError() throws {
         guard ProcessInfo.processInfo.environment["BURROW_LIVE"] == "1" else { throw XCTSkip("set BURROW_LIVE=1") }
     }
@@ -217,7 +269,7 @@ final class LiveProcessTests: XCTestCase {
         XCTAssertGreaterThan(s.all.count, 50)
         for k in [ProcGroup.Kind.agent, .leftover, .app, .background] {
             for g in s.groups(k).prefix(k == .app ? 8 : 20) {
-                print("LIVE \(k.rawValue): \(g.name) | \(g.count) procs | \(Fmt.bytes(g.rss)) | cpu \(Int(g.cpu)) | host \(g.host ?? "-") | \(g.helpers.countedList)")
+                print("LIVE \(k.rawValue): \(g.name) | \(g.count) procs | \(Fmt.bytes(g.memory)) | cpu \(Int(g.cpu)) | host \(g.host ?? "-") | \(g.helpers.countedList)")
             }
         }
         XCTAssertFalse(s.all.map(\.args).joined().contains(Paths.home + "/"), "home folder is shortened")

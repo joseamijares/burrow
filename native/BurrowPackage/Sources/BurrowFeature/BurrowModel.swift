@@ -127,6 +127,7 @@ public final class BurrowModel {
     public var toast: String?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var ticks = 0
 
     public var openWindow: (() -> Void)?
 
@@ -161,7 +162,7 @@ public final class BurrowModel {
         if apps == nil { Task { await scanApps() } }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.refreshStatus() }
+            Task { @MainActor in await self?.tick() }
         }
     }
 
@@ -301,9 +302,23 @@ public final class BurrowModel {
 
     // MARK: Status and monitor
 
+    /// The main window is on screen: not closed, minimized or fully covered. Live sampling waits for it,
+    /// so Burrow costs next to nothing while it sits in the menu bar.
+    public var windowVisible: Bool {
+        NSApp?.windows.contains { $0.canBecomeMain && $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+    }
+
+    /// Every 20 seconds. `mo status` takes Mole a few seconds of work, so with no window to show it in,
+    /// Burrow asks once every two minutes (the menu bar panel asks again when it opens).
+    func tick() async {
+        ticks += 1
+        guard windowVisible || ticks % 6 == 0 else { return }
+        await refreshStatus()
+    }
+
     public func refreshStatus() async {
         if let s = await Mole.status() { status = s }
-        processes = await Scanners.processes()
+        if liveProcesses { await sampleProcesses() }
     }
 
     public func netCheck() async {
@@ -320,7 +335,7 @@ public final class BurrowModel {
         apps.forEach { $0.terminate() }
         show(apps.isEmpty ? "\(p.name) isn't running as an app." : "Asked \(p.name) to quit.")
         try? await Task.sleep(for: .seconds(2.5))
-        processes = await Scanners.processes()
+        if liveProcesses { await sampleProcesses() }
     }
 
     public func flushDNS() async {

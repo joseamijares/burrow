@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - Processes: who is using memory and CPU, grouped by who owns each process
 
@@ -7,8 +8,13 @@ public struct Proc: Hashable, Sendable, Identifiable {
     public var pid: Int32
     public var ppid: Int32
     public var uid: UInt32
-    /// Resident memory in bytes.
+    /// Resident memory in bytes: only the part that is in RAM right now.
     public var rss: Double
+    /// The memory footprint macOS charges this process (what Activity Monitor shows): RAM plus what was
+    /// compressed or swapped out. Only readable for your own processes.
+    public var footprint: Double? = nil
+    /// The figure Burrow shows: the footprint where macOS gives it, else what's in RAM.
+    public var memory: Double { footprint ?? rss }
     /// `ps` %cpu: share of one core, averaged over the last few seconds.
     public var cpu: Double
     /// `ps` lstart with its spaces collapsed ("Sat Dec 5 10:12:01 2026"). With the pid, it says which process this is.
@@ -59,10 +65,21 @@ public struct ProcGroup: Hashable, Sendable, Identifiable {
     /// For an agent session: its helpers (MCP servers and tools), one name per process tree under it.
     public var helpers: [String] = []
 
-    public var rss: Double { members.reduce(0) { $0 + $1.rss } }
+    /// Everything the group holds: in RAM, compressed and swapped.
+    public var memory: Double { members.reduce(0) { $0 + $1.memory } }
+    /// The part that is in RAM right now.
+    public var resident: Double { members.reduce(0) { $0 + $1.rss } }
+    /// Holds a lot, with under 15% of it in RAM. Most of the gap is memory macOS compressed or swapped
+    /// (checked with `footprint`: about 6% of a 3D app's was graphics memory, which rss also leaves out).
+    public var parked: Bool { memory >= ProcessSnapshot.parkedFloor && resident < memory * 0.15 }
     public var cpu: Double { members.reduce(0) { $0 + $1.cpu } }
     public var count: Int { members.count }
     public var startedAt: Date? { ProcessSnapshot.date(root.started) }
+    /// Open for more than a day and doing nothing right now.
+    public func idle(now: Date = Date()) -> Bool {
+        guard let d = startedAt else { return false }
+        return now.timeIntervalSince(d) > 86400 && cpu < 1
+    }
 
     /// An agent session nothing holds any more: its terminal or app closed, so launchd adopted it.
     public var detached: Bool { kind == .agent && root.ppid == 1 && launchdLabel == nil }
@@ -79,7 +96,28 @@ public struct ProcessSnapshot: Sendable {
     public var jobs: [String: Int32] = [:]
 
     public func groups(_ k: ProcGroup.Kind) -> [ProcGroup] { groups.filter { $0.kind == k } }
-    public var totalRSS: Double { all.reduce(0) { $0 + $1.rss } }
+    public var totalMemory: Double { all.reduce(0) { $0 + $1.memory } }
+    /// The largest group by memory and by CPU, for the rows' meters.
+    public var maxMemory: Double { groups.map(\.memory).max() ?? 0 }
+    public var maxCPU: Double { groups.map(\.cpu).max() ?? 0 }
+    static let parkedFloor: Double = 1024 * 1024 * 1024
+
+    /// Things you could close that hold 1 GB or more with almost none of it in RAM, biggest first.
+    public var parked: [ProcGroup] {
+        groups.filter { $0.parked && ($0.quittable || $0.stoppable) && $0.kind != .agent }.sorted { $0.memory > $1.memory }
+    }
+
+    /// The short list Overview, Monitor and the menu bar show: the biggest holders, by name.
+    public func top(_ limit: Int = 8) -> [ProcessGroup] {
+        var order: [String] = [], map: [String: ProcessGroup] = [:]
+        for g in groups {
+            if map[g.name] == nil { order.append(g.name); map[g.name] = ProcessGroup(name: g.name, rss: 0, count: 0, appPath: nil) }
+            map[g.name]!.rss += g.memory
+            map[g.name]!.count += g.count
+            if g.quittable { map[g.name]!.appPath = g.appPath }
+        }
+        return order.compactMap { map[$0] }.sorted { $0.rss > $1.rss }.prefix(limit).map { $0 }
+    }
     /// Agent processes nothing holds any more: leftovers plus detached sessions.
     public var leftBehind: [ProcGroup] { groups.filter { $0.kind == .leftover || $0.detached } }
 
@@ -94,28 +132,35 @@ public struct ProcessSnapshot: Sendable {
     ///   - list: `listCommand`'s output. - comm: `commCommand`'s output.
     ///   - real: "pid path" lines with each executable's real path (proc_pidpath), where macOS gives one.
     ///   - launchd: `launchctl list` (pid, status, label), to know which processes launchd keeps alive.
+    ///   - footprint: pid → memory footprint in bytes (proc_pid_rusage), where macOS gives one.
     ///   - me: the user's uid; other users' processes are only ever shown.
     ///   - selfPid: Burrow's pid; Burrow and what it runs are left out.
-    public static func parse(list: String, comm: String, real: String = "", launchd: String = "", me: UInt32, selfPid: Int32,
+    public static func parse(list: String, comm: String, real: String = "", launchd: String = "", footprint: [Int32: Double] = [:], me: UInt32, selfPid: Int32,
                              home: String = Paths.home, at: Date = Date()) -> ProcessSnapshot {
         func pathMap(_ text: String) -> [Int32: String] {
             var out: [Int32: String] = [:]
             for l in text.split(separator: "\n") {
-                guard let m = String(l).wholeMatch(of: /\s*(\d+)\s+(.+)/), let pid = Int32(m.1) else { continue }
-                out[pid] = String(m.2).trimmingCharacters(in: .whitespaces)
+                var f = Fields(l)
+                guard let pid = f.next().flatMap({ Int32($0) }) else { continue }
+                let rest = f.rest().trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty { out[pid] = rest }
             }
             return out
         }
         let comms = pathMap(comm), reals = pathMap(real)
         var procs: [Int32: Proc] = [:]
-        let line = /\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s?(.*)/
+        // Read field by field: with a thousand processes every few seconds, a regex per line is most of the cost.
         for l in list.split(separator: "\n") {
-            guard let m = String(l).wholeMatch(of: line), let pid = Int32(m.1), let ppid = Int32(m.2), let uid = UInt32(m.3) else { continue }
-            let args = redact(String(m.7), home: home)
-            let started = m.6.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
-            procs[pid] = Proc(pid: pid, ppid: ppid, uid: uid, rss: (Double(m.4) ?? 0) * 1024, cpu: Double(m.5) ?? 0,
-                              started: started, path: redact(reals[pid] ?? comms[pid] ?? String(args.split(separator: " ").first ?? ""), home: ""),
-                              command: redact(comms[pid] ?? "", home: ""), args: args)
+            var f = Fields(l)
+            guard let pid = f.next().flatMap({ Int32($0) }), let ppid = f.next().flatMap({ Int32($0) }), let uid = f.next().flatMap({ UInt32($0) }),
+                  let rss = f.next().flatMap({ Double($0) }), let cpu = f.next().flatMap({ Double($0) }),
+                  let wd = f.next(), let mon = f.next(), let day = f.next(), let time = f.next(), let year = f.next(),
+                  wd.count == 3, mon.count == 3, Int(day) != nil, time.contains(":"), year.count == 4, Int(year) != nil else { continue }
+            let args = redactCached(f.rest(skippingOneSpace: true), home: home)
+            let started = "\(wd) \(mon) \(day) \(time) \(year)"
+            procs[pid] = Proc(pid: pid, ppid: ppid, uid: uid, rss: rss * 1024, footprint: footprint[pid], cpu: cpu,
+                              started: started, path: redactCached(reals[pid] ?? comms[pid] ?? String(args.split(separator: " ").first ?? ""), home: ""),
+                              command: redactCached(comms[pid] ?? "", home: ""), args: args)
         }
         var labels: [Int32: String] = [:]
         for l in launchd.split(separator: "\n") {
@@ -127,12 +172,30 @@ public struct ProcessSnapshot: Sendable {
         return snap
     }
 
+    /// `ps` lstart ("Sat Dec 5 10:12:01 2026", C locale) as a date. Rows ask for it on every redraw, so no DateFormatter.
     static func date(_ started: String) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "EEE MMM d HH:mm:ss yyyy"
-        return f.date(from: started)
+        let p = started.split(separator: " ")
+        guard p.count == 5, let mon = months.firstIndex(of: String(p[1])), let day = Int32(p[2]), let year = Int32(p[4]) else { return nil }
+        let hms = p[3].split(separator: ":").compactMap { Int32($0) }
+        guard hms.count == 3 else { return nil }
+        var t = tm()
+        t.tm_year = year - 1900; t.tm_mon = Int32(mon); t.tm_mday = day
+        t.tm_hour = hms[0]; t.tm_min = hms[1]; t.tm_sec = hms[2]; t.tm_isdst = -1
+        let s = mktime(&t)
+        return s == -1 ? nil : Date(timeIntervalSince1970: TimeInterval(s))
     }
+    static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    /// `redact`, remembered: the same command lines come back on every look, and hiding secrets takes nine regex passes.
+    static func redactCached(_ args: String, home: String) -> String {
+        if args.isEmpty { return args }
+        let key = home + "\u{0}" + args
+        if let hit = redactCache.withLock({ $0[key] }) { return hit }
+        let out = redact(args, home: home)
+        redactCache.withLock { if $0.count > 6000 { $0.removeAll(keepingCapacity: true) }; $0[key] = out }
+        return out
+    }
+    private static let redactCache = OSAllocatedUnfairLock(initialState: [String: String]())
 
     /// Hides anything that looks like a secret in a command line: values of token/key/secret/password
     /// flags, `NAME_TOKEN=…` settings, and well-known key prefixes. Also shortens the home folder to ~.
@@ -158,6 +221,28 @@ public struct ProcessSnapshot: Sendable {
         // https://user:password@host
         s = s.replacingOccurrences(of: #"(://[^/\s:@]+):[^@\s/]+@"#, with: "$1:•••@", options: .regularExpression)
         return s
+    }
+}
+
+/// Walks a `ps` line's space-separated fields without a regex.
+struct Fields {
+    private var rest_: Substring.UTF8View.SubSequence
+    init(_ line: Substring) { rest_ = line.utf8[...] }
+
+    /// The next field, skipping the spaces before it; nil at the end of the line.
+    mutating func next() -> String? {
+        while let c = rest_.first, c == 32 || c == 9 { rest_ = rest_.dropFirst() }
+        guard !rest_.isEmpty else { return nil }
+        let end = rest_.firstIndex { $0 == 32 || $0 == 9 } ?? rest_.endIndex
+        defer { rest_ = rest_[end...] }
+        return String(Substring(rest_[..<end]))
+    }
+
+    /// Everything after the fields read so far.
+    func rest(skippingOneSpace: Bool = false) -> String {
+        var r = rest_
+        if skippingOneSpace, let c = r.first, c == 32 { r = r.dropFirst() }
+        return String(Substring(r))
     }
 }
 
@@ -337,7 +422,7 @@ struct Grouper {
                 groups.append(g)
             }
         }
-        return ProcessSnapshot(at: at, groups: groups.sorted { $0.rss > $1.rss }, all: procs.values.sorted { $0.pid < $1.pid })
+        return ProcessSnapshot(at: at, groups: groups.sorted { $0.memory > $1.memory }, all: procs.values.sorted { $0.pid < $1.pid })
     }
 
     /// The app an agent runs in (Claude, Terminal, iTerm2, Visual Studio Code…), nil when it's held by launchd alone.
@@ -377,6 +462,15 @@ extension Array where Element == String {
 // MARK: - Sampling and signals
 
 extension Scanners {
+    /// What macOS charges a process for memory (`ri_phys_footprint`), nil for other users' processes.
+    static func footprint(_ pid: Int32) -> Double? {
+        var info = rusage_info_v2()
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        return r == 0 ? Double(info.ri_phys_footprint) : nil
+    }
+
     /// A fresh look at every process. Fast (two `ps` runs and `launchctl list`).
     public static func processSnapshot() async -> ProcessSnapshot {
         async let list = Shell.sh(ProcessSnapshot.listCommand, timeout: 15)
@@ -385,12 +479,15 @@ extension Scanners {
         let (l, c, j) = await (list, comm, jobs)
         // The real executable where macOS tells us: npm, nginx and others rename themselves in ps.
         var lines: [String] = []
+        var prints: [Int32: Double] = [:]
         var buf = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         for row in l.stdout.split(separator: "\n") {
-            guard let m = String(row).firstMatch(of: /^\s*(\d+)\s/), let pid = Int32(m.1) else { continue }
+            var f = Fields(row)
+            guard let pid = f.next().flatMap({ Int32($0) }) else { continue }
             if proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 { lines.append("\(pid) " + String(cString: buf)) }
+            if let f = footprint(pid) { prints[pid] = f }
         }
-        return ProcessSnapshot.parse(list: l.stdout, comm: c.stdout, real: lines.joined(separator: "\n"), launchd: j.stdout, me: getuid(), selfPid: getpid())
+        return ProcessSnapshot.parse(list: l.stdout, comm: c.stdout, real: lines.joined(separator: "\n"), launchd: j.stdout, footprint: prints, me: getuid(), selfPid: getpid())
     }
 
     /// Which of these processes are still the same ones (same pid, same start time, still yours).

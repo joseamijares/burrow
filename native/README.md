@@ -18,7 +18,9 @@ same keychain profile and the same secret names.
 - **Window:** eleven pages in the sidebar, grouped as Free up space (Clean, Old
   files, Developer, Apps), Speed up (Processes, Login items, Optimize, Monitor) and Manage
   (Tools, Schedule), with Overview on top. Each row shows what's waiting: a
-  size, a count, or a dot. The top bar keeps Scan again and an update button
+  size, a count, or a dot. The top bar sits in the title bar, beside the
+  traffic lights (the app moves them onto its centre line; a toolbar would
+  swallow clicks on the bar). It keeps Scan again and an update button
   (a cyan dot when Burrow or Mole has a newer version; install or check from
   its popover).
   - **Overview:** what you can get back and the disk bar, then the next
@@ -32,7 +34,18 @@ same keychain profile and the same secret names.
     stack, permissions, Spotlight, periodic maintenance) run from
     "Run in Terminal".
   - **Processes:** everything running, live (every 3 seconds while the tab
-    is open), grouped by who owns it, sorted by memory or CPU:
+    is on screen, every 10 behind another app; when the window is closed or
+    covered it only looks once every two minutes, with the status check),
+    grouped by who owns it, sorted by memory or CPU.
+    Memory is each process's footprint (`proc_pid_rusage`, the figure
+    Activity Monitor shows): what's in RAM plus what macOS compressed or
+    swapped. `ps` rss counts only what's in RAM, so on a Mac deep in swap it
+    hides the biggest holders. Other users' processes only give rss.
+    "Worth a look" lists what agents left behind, up to four apps or
+    services you can quit that hold 1 GB or more with under 15% of it in RAM
+    (mostly compressed or swapped; part can be graphics memory), what's busy,
+    and coding-agent sessions open for more than a day and quiet, with the
+    MCP servers that run once per session.
     - **Coding agents:** each Claude Code, Codex or Gemini CLI session, where
       it runs (Claude, a terminal) and in which folder, with its MCP servers
       and tools rolled into it. Stop ends the session and its servers.
@@ -64,7 +77,8 @@ same keychain profile and the same secret names.
   - **Old files:** installers, and large files you haven't opened.
   - **Developer:** worktrees, build folders, coding-agent folders and launch
     agents.
-  - **Monitor:** memory, processes, network and battery.
+  - **Monitor:** memory, processes, network and battery. Its list, Overview's
+    and the menu bar's come from the same snapshot as Processes.
   - **Schedule:** routines, and History.
 
   Use ⌘1–⌘9 and ⌘0 for the first ten pages, in sidebar order, and ⌘R to scan again.
