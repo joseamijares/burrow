@@ -198,7 +198,6 @@ public enum Scanners {
     public static func dev() async -> DevScan { DevScan.parse((await Shell.script("devscan", timeout: 900)).stdout) }
     public static func tools() async -> [Tool] { parseTools((await Shell.script("tools", timeout: 300)).stdout) }
     public static func netCheck() async -> NetCheck { parseNetCheck((await Shell.script("netcheck", timeout: 60)).stdout) }
-    public static func processes() async -> [ProcessGroup] { parseProcesses((await Shell.sh("ps -axo pid=,rss=,comm=", timeout: 15)).stdout) }
 }
 
 /// Full Disk Access can't be asked for; Burrow reads a file only it unlocks, and sends you to the pane.

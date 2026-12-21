@@ -287,8 +287,11 @@ final class LiveTests: XCTestCase {
     func testStatusAndProcesses() async throws {
         let st = await Mole.status()
         XCTAssertNotNil(st?.memory?.used_percent)
-        let procs = await Scanners.processes()
+        let snap = await Scanners.processSnapshot()
+        let procs = snap.top()
         XCTAssertFalse(procs.isEmpty)
+        // Your own processes report a footprint, which counts what was compressed or swapped too.
+        XCTAssertTrue(snap.all.contains { $0.footprint != nil })
         print("live: memory \(Int(st?.memory?.used_percent ?? 0))%, top \(procs.first?.name ?? "-")")
     }
 

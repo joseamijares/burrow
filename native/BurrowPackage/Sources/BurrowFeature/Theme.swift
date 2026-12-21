@@ -282,5 +282,7 @@ struct BigNumber: View {
                 .lineLimit(1).minimumScaleFactor(0.5)
             ChipSquare().padding(.top, 12)
         }
+        // The 112 pt line box leaves air above the digits; pull the number up to the page's top edge.
+        .padding(.top, -14)
     }
 }

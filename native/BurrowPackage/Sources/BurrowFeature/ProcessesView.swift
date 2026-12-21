@@ -8,6 +8,7 @@ extension BurrowModel {
     public func sampleProcesses() async {
         let s = await Scanners.processSnapshot()
         procs = s
+        processes = s.top()
         let agents = s.groups(.agent)
         let need = agents.filter { agentFolders[$0.id] == nil }
         if !need.isEmpty {
@@ -23,7 +24,7 @@ extension BurrowModel {
         let groups = groups.filter(\.stoppable)
         guard !groups.isEmpty else { return }
         let ids = groups.flatMap { $0.members.map(\.identity) }
-        let mem = groups.reduce(0) { $0 + $1.rss }
+        let mem = groups.reduce(0) { $0 + $1.memory }
         let one = groups.count == 1 ? groups[0] : nil
         let what = one.map { label($0) } ?? Fmt.plural(groups.count, "group")
         var body = "Burrow asks \(Fmt.plural(ids.count, "process", "processes")) to quit (SIGTERM), so they can finish what they're writing. Together they hold \(Fmt.bytes(mem))."
@@ -33,7 +34,7 @@ extension BurrowModel {
         if groups.contains(where: { $0.launchdLabel != nil }) {
             body += " Something launchd keeps running comes back on its own; to turn it off for good, remove its launch agent in Login items."
         }
-        let paths = groups.flatMap { g in g.members.prefix(12).map { PlannedPath(path: "\($0.pid)  " + Grouper.short($0), size: $0.rss) } }
+        let paths = groups.flatMap { g in g.members.prefix(12).map { PlannedPath(path: "\($0.pid)  " + Grouper.short($0), size: $0.memory) } }
         guard await ask(Plan(kind: "stop-process", title: "Stop \(what)?", body: body, paths: paths,
                              confirm: groups.count == 1 ? "Stop" : "Stop all", destructive: true)) != nil else { return }
         let reached = await Signals.send(SIGTERM, to: ids)
@@ -56,7 +57,7 @@ extension BurrowModel {
     /// Quits an app the normal way (it can save first), and offers Force Quit if it doesn't.
     public func quitApp(_ g: ProcGroup) async {
         guard g.quittable, let path = g.appPath else { return }
-        guard await ask(Plan(kind: "quit", title: "Quit \(g.name)?", body: "\(g.name) is asked to quit normally, so it can save your work first. It's holding \(Fmt.bytes(g.rss)) across \(Fmt.plural(g.count, "process", "processes")).",
+        guard await ask(Plan(kind: "quit", title: "Quit \(g.name)?", body: "\(g.name) is asked to quit normally, so it can save your work first. It's holding \(Fmt.bytes(g.memory)) across \(Fmt.plural(g.count, "process", "processes")).",
                              confirm: "Quit \(g.name)", destructive: false)) != nil else { return }
         let apps = NSWorkspace.shared.runningApplications.filter { $0.bundleURL?.path == path }
         if apps.isEmpty {
@@ -118,18 +119,21 @@ struct ProcessesView: View {
                 apps(s)
                 background(s)
                 system(s)
-                Lede(text: "CPU is a share of one core, so a busy app can pass 100%. Hover over a row for its command line; tokens and keys in it are hidden.", size: 13)
+                Lede(text: "Memory is what macOS charges each program, as Activity Monitor shows it: what's in RAM plus what was compressed or swapped. For macOS's own processes Burrow can only see the part in RAM. CPU is a share of one core, so a busy app can pass 100%. Hover over a row for its command line; tokens and keys in it are hidden.", size: 13)
             } else {
                 Progress(text: "Reading processes…")
             }
         }
         .task {
             // Live while the tab is open; the task ends when you switch tabs.
+            // It waits while the window is closed or covered, and slows down behind another app.
             while !Task.isCancelled && model.liveProcesses {
-                await model.sampleProcesses()
-                if tick % 5 == 0 { if let st = await Mole.status() { model.status = st } }
-                tick += 1
-                try? await Task.sleep(for: .seconds(3))
+                if model.windowVisible {
+                    await model.sampleProcesses()
+                    if tick % 5 == 0 { if let st = await Mole.status() { model.status = st } }
+                    tick += 1
+                }
+                try? await Task.sleep(for: .seconds(NSApp.isActive ? 3 : 10))
             }
         }
     }
@@ -151,7 +155,7 @@ struct ProcessesView: View {
             if (m.swap_used ?? 0) > 0 { parts.append("\(Fmt.bytes(m.swap_used)) swapped") }
         }
         if let c = model.status?.cpu?.usage { parts.append("CPU \(Int(c))%") }
-        return parts.joined(separator: " · ") + ". Updates every 3 seconds while this tab is open."
+        return parts.joined(separator: " · ") + ". Updates every few seconds while this tab is on screen."
     }
 
     func sortButton(_ t: String, cpu: Bool) -> some View {
@@ -163,10 +167,10 @@ struct ProcessesView: View {
             .background(model.procSortCPU == cpu ? Ink.sage : .clear, in: RoundedRectangle(cornerRadius: 2))
     }
 
-    func key(_ g: ProcGroup) -> Double { model.procSortCPU ? g.cpu : g.rss }
+    func key(_ g: ProcGroup) -> Double { model.procSortCPU ? g.cpu : g.memory }
     func sorted(_ gs: [ProcGroup]) -> [ProcGroup] { gs.sorted { key($0) > key($1) } }
     func totals(_ gs: [ProcGroup]) -> String {
-        "\(Fmt.bytes(gs.reduce(0) { $0 + $1.rss })) · \(Int(gs.reduce(0) { $0 + $1.cpu }))% CPU"
+        "\(Fmt.bytes(gs.reduce(0) { $0 + $1.memory })) · \(Int(gs.reduce(0) { $0 + $1.cpu }))% CPU"
     }
 
     // MARK: Worth a look
@@ -175,12 +179,17 @@ struct ProcessesView: View {
         let left = s.leftBehind
         let busy = sorted(s.groups.filter { $0.kind != .system && $0.cpu >= 60 }).prefix(3)
         let sessions = s.groups(.agent)
-        let helpers = sessions.reduce(0) { $0 + $1.helpers.filter { $0 != "shell" }.count }
-        if !left.isEmpty || !busy.isEmpty || sessions.count >= 3 {
+        let helperNames = sessions.flatMap { $0.helpers.filter { $0 != "shell" } }
+        let helpers = helperNames.count
+        let repeated = Dictionary(grouping: helperNames, by: { $0 }).filter { $0.value.count > 1 }.sorted { $0.value.count > $1.value.count }
+        let idle = sessions.filter { $0.idle(now: s.at) }
+        let parked = s.parked.prefix(4)
+        let swap = model.status?.memory?.swap_used ?? 0
+        if !left.isEmpty || !busy.isEmpty || sessions.count >= 3 || !idle.isEmpty || !parked.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 SectionHead("Worth a look")
                 if !left.isEmpty {
-                    let mem = left.reduce(0) { $0 + $1.rss }
+                    let mem = left.reduce(0) { $0 + $1.memory }
                     RuledRow {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(Fmt.plural(left.reduce(0) { $0 + $1.count }, "process", "processes")) left behind by coding agents").font(Typo.body(15, .medium))
@@ -192,6 +201,18 @@ struct ProcessesView: View {
                         Button("Stop them") { Task { await model.stop(left) } }.buttonStyle(LinkButton(negative: true)).frame(width: 84, alignment: .trailing)
                     }
                 }
+                ForEach(Array(parked)) { g in
+                    RuledRow {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(g.name) holds \(Fmt.bytes(g.memory)), but only \(Fmt.bytes(g.resident)) of it is in RAM").font(Typo.body(15, .medium))
+                            Text("macOS compressed or swapped most of the rest (some can be graphics memory)." + (swap > 4 * Fmt.GB ? " If you're done with it, \(g.kind == .app ? "quitting" : "stopping") it is the quickest way to shrink the \(Fmt.bytes(swap)) in swap." : ""))
+                                .font(Typo.body(13)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        SizeText(bytes: g.memory)
+                        action(g).frame(width: 84, alignment: .trailing)
+                    }
+                }
                 ForEach(Array(busy)) { g in
                     RuledRow {
                         VStack(alignment: .leading, spacing: 3) {
@@ -199,19 +220,22 @@ struct ProcessesView: View {
                             Text(busyNote(g)).font(Typo.body(13)).foregroundStyle(Ink.muted)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        SizeText(bytes: g.rss)
+                        SizeText(bytes: g.memory)
                         action(g).frame(width: 84, alignment: .trailing)
                     }
                 }
-                if sessions.count >= 3 {
+                if sessions.count >= 3 || !idle.isEmpty {
                     RuledRow {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(Fmt.plural(sessions.count, "coding-agent session")) open, with \(Fmt.plural(helpers, "helper"))").font(Typo.body(15, .medium))
-                            Text("Each session starts its own MCP servers. Closing the sessions you're done with frees them.")
-                                .font(Typo.body(13)).foregroundStyle(Ink.muted)
+                            Text((idle.isEmpty ? "" : "\(idle.count) \(idle.count == 1 ? "has" : "have") been open for more than a day and \(idle.count == 1 ? "is" : "are") quiet now, holding \(Fmt.bytes(idle.reduce(0) { $0 + $1.memory })). ")
+                                 + "Each session starts its own MCP servers"
+                                 + (repeated.isEmpty ? "." : " (\(repeated.prefix(3).map { "\($0.key) ×\($0.value.count)" }.joined(separator: ", "))).")
+                                 + " Stop the ones you're done with below.")
+                                .font(Typo.body(13)).foregroundStyle(Ink.muted).fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        SizeText(bytes: sessions.reduce(0) { $0 + $1.rss })
+                        SizeText(bytes: sessions.reduce(0) { $0 + $1.memory })
                         Color.clear.frame(width: 84)
                     }
                 }
@@ -240,6 +264,7 @@ struct ProcessesView: View {
                         HStack(spacing: 8) {
                             Text(g.name).font(Typo.body(15, .medium))
                             if g.detached { Tag(text: "Nothing holds it", tone: .warn) }
+                            else if g.idle(now: s.at) { Tag(text: "Quiet for now", tone: .plain) }
                         }
                         Text(agentLine(g)).font(Typo.body(13)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
                         let h = g.helpers.filter { $0 != "shell" }
@@ -297,7 +322,7 @@ struct ProcessesView: View {
     }
 
     @ViewBuilder func background(_ s: ProcessSnapshot) -> some View {
-        let gs = sorted(s.groups(.background)).filter { $0.rss >= 5 * 1024 * 1024 || $0.cpu >= 1 }
+        let gs = sorted(s.groups(.background)).filter { $0.memory >= 5 * 1024 * 1024 || $0.cpu >= 1 }
         if !gs.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 SectionHead("Commands and services", totals(gs))
@@ -332,10 +357,10 @@ struct ProcessesView: View {
     // MARK: Rows
 
     func row<Label: View>(_ g: ProcGroup, icon: String? = nil, appIcon: String? = nil, @ViewBuilder label: () -> Label) -> some View {
-        let max = model.procs.map { s in s.groups.map { key($0) }.max() ?? 1 } ?? 1
+        let max = (model.procSortCPU ? model.procs?.maxCPU : model.procs?.maxMemory) ?? 1
         return RuledRow(minHeight: 52) {
             Group {
-                if let appIcon { Image(nsImage: NSWorkspace.shared.icon(forFile: appIcon)).resizable() }
+                if let appIcon { Image(nsImage: AppIcons.icon(appIcon)).resizable() }
                 else if let icon { Image(systemName: icon).font(.system(size: 14)).foregroundStyle(Ink.muted) }
             }
             .frame(width: 22, height: 22)
@@ -346,10 +371,10 @@ struct ProcessesView: View {
             Text(g.cpu >= 0.05 ? String(format: g.cpu >= 10 ? "%.0f%%" : "%.1f%%", g.cpu) : "–")
                 .font(Typo.mono(13)).monospacedDigit().foregroundStyle(g.cpu >= 60 ? Ink.neg : Ink.ink)
                 .frame(width: 60, alignment: .trailing)
-            SizeText(bytes: g.rss)
+            SizeText(bytes: g.memory)
             action(g).frame(width: 84, alignment: .trailing)
         }
-        .help(Grouper.short(g.root))
+        .help(Grouper.short(g.root) + (g.memory > g.resident ? "\n\(Fmt.bytes(g.resident)) in RAM; the other \(Fmt.bytes(g.memory - g.resident)) is compressed, swapped or graphics memory" : ""))
     }
 
     @ViewBuilder func action(_ g: ProcGroup) -> some View {
@@ -364,5 +389,17 @@ struct ProcessesView: View {
 
     func since(_ g: ProcGroup) -> String {
         g.startedAt.map { "Started " + $0.formatted(.relative(presentation: .named)) + ", still running" } ?? ""
+    }
+}
+
+/// App icons, kept: the list redraws every few seconds and asking the workspace each time is slow.
+@MainActor
+enum AppIcons {
+    private static var cache: [String: NSImage] = [:]
+    static func icon(_ path: String) -> NSImage {
+        if let i = cache[path] { return i }
+        let i = NSWorkspace.shared.icon(forFile: path)
+        cache[path] = i
+        return i
     }
 }

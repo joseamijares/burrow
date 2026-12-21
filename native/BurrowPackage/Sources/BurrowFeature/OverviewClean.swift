@@ -147,12 +147,12 @@ struct OverviewView: View {
         func link(_ title: String, neg: Bool = false, _ act: @escaping () -> Void) -> AnyView {
             AnyView(Button(title, action: act).buttonStyle(LinkButton(negative: neg)))
         }
-        if let top = model.processes.first, top.rss > 1.5 * Fmt.GB, top.appPath != nil {
+        if let top = model.processes.first(where: { $0.appPath != nil }), top.rss > 1.5 * Fmt.GB {
             out.append(Finding(id: "mem", text: "\(top.name) is holding \(Fmt.bytes(top.rss)) of memory · \(Fmt.plural(top.count, "process", "processes"))",
                                action: link("Quit \(top.name)", neg: true) { Task { await model.quit(top) } }))
         }
         if let swap = model.status?.memory?.swap_used, swap > 8 * Fmt.GB {
-            out.append(Finding(id: "swap", text: "\(Fmt.bytes(swap)) of memory is swapped to disk · a restart clears it", action: link("Details") { model.tab = .monitor }))
+            out.append(Finding(id: "swap", text: "\(Fmt.bytes(swap)) of memory is swapped to disk · a restart clears it", action: link("See who holds it") { model.tab = .processes }))
         }
         if let stale = model.dev?.staleWorktrees, !stale.isEmpty {
             out.append(Finding(id: "wt", text: "\(Fmt.plural(stale.count, "worktree")) untouched for 30+ days · \(Fmt.bytes(stale.reduce(0) { $0 + $1.bytes }))", action: link("Review") { model.tab = .developer }))

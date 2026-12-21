@@ -20,7 +20,7 @@ extension BurrowModel {
         """)
         m.processes = [
             ProcessGroup(name: "Google Chrome", rss: 3.1 * GB, count: 41, appPath: "/Applications/Google Chrome.app"),
-            ProcessGroup(name: "Slack", rss: 1.4 * GB, count: 6, appPath: "/Applications/Slack.app"),
+            ProcessGroup(name: "Slack", rss: 2.1 * GB, count: 6, appPath: "/Applications/Slack.app"),
             ProcessGroup(name: "Docker", rss: 1.2 * GB, count: 3, appPath: "/Applications/Docker.app"),
             ProcessGroup(name: "WindowServer", rss: 0.6 * GB, count: 1, appPath: nil),
         ]
@@ -281,7 +281,7 @@ extension BurrowModel {
             (410, 1, 0, 900_000, 4, "/usr/libexec/mds_stores", "mds_stores"),
             (100, 1, 501, 300_000, 3, chrome, chrome),
             (101, 100, 501, 2_900_000, 48, helper, helper),
-            (110, 1, 501, 1_400_000, 2, "/Applications/Slack.app/Contents/MacOS/Slack", "Slack"),
+            (110, 1, 501, 140_000, 0, "/Applications/Slack.app/Contents/MacOS/Slack", "Slack"),
             (120, 1, 501, 650_000, 92, "/Applications/Spotify.app/Contents/MacOS/Spotify", "Spotify"),
             (200, 1, 501, 900_000, 3, "/Applications/Claude.app/Contents/MacOS/Claude", "Claude"),
             (201, 200, 501, 700, 0, "/Applications/Claude.app/Contents/Helpers/disclaimer", "disclaimer"),
@@ -303,6 +303,7 @@ extension BurrowModel {
         ]
         let list = rows.map { "\($0.0) \($0.1) \($0.2) \($0.3) \($0.4) \(st) \($0.6)" }.joined(separator: "\n")
         let comm = rows.map { "\($0.0) \($0.5)" }.joined(separator: "\n")
-        return ProcessSnapshot.parse(list: list, comm: comm, launchd: "600\t0\thomebrew.mxcl.postgresql@17\n", me: 501, selfPid: 1, home: H)
+        return ProcessSnapshot.parse(list: list, comm: comm, launchd: "600\t0\thomebrew.mxcl.postgresql@17\n",
+                                     footprint: [110: 2.1 * 1024 * 1024 * 1024], me: 501, selfPid: 1, home: H)
     }
 }
