@@ -111,6 +111,9 @@ public final class BurrowModel {
     /// What starts at login (Login items). Read on the first visit, then on request.
     public var startup: StartupScan?
     public var startupLoading = false
+    /// Counts removals, so a scan that started before one doesn't bring the item back.
+    @ObservationIgnored var startupRemovals = 0
+    @ObservationIgnored var readStartup: @Sendable () async -> StartupScan = { await Scanners.startup() }
     /// The item whose "How to remove" steps are open.
     public var startupHelp: String?
     public var optimizeProgress: String?
@@ -258,6 +261,11 @@ public final class BurrowModel {
     }
 
     // MARK: Numbers
+
+    /// Something is ticked, even if Mole couldn't measure it.
+    var anythingTicked: Bool { scan?.categories.contains { $0.items.contains { !excluded.contains($0.path) } } ?? false }
+    /// A part you kept is still being measured, so the total isn't right yet.
+    var measuringKept: Bool { loadingChildren.contains { p in excluded.contains { $0.hasPrefix(p + "/") } } }
 
     public var cleanSelected: Double {
         guard let scan else { return 0 }
@@ -419,15 +427,21 @@ public final class BurrowModel {
         expanded.insert(item.path)
         guard children[item.path] == nil else { return }
         loadingChildren.insert(item.path)
+        let kept = excluded.filter { $0.hasPrefix(item.path + "/") }
         Task {
-            children[item.path] = await Mole.children(of: item.path)
+            children[item.path] = await Mole.children(of: item.path, kept: kept)
             loadingChildren.remove(item.path)
         }
     }
 
+    /// Tests put a stand-in here, so none of them can reach a real clean.
+    @ObservationIgnored var cleaner: @Sendable (Approved, [String], Bool) async -> (result: Shell.Result, freed: Double) = {
+        await Mole.clean($0, keep: $1, emptyTrash: $2)
+    }
+
     public func runClean() async {
         guard cleanReady, let scan else { scanClean(); return }
-        let sel = cleanSelected
+        let sel = cleanSelected, previewAt = scan.at
         let keep = Array(excluded).sorted()
         let cleaned = scan.categories.flatMap(\.items).filter { !excluded.contains($0.path) }
         let emptyTrash = cleaned.contains(where: \.isTrash)
@@ -436,16 +450,22 @@ public final class BurrowModel {
         if emptyTrash { body += " Mole also empties the Trash, including anything Burrow moved there." }
         if !keep.isEmpty { body += " \(Fmt.plural(keep.count, "item")) you unticked stay." }
         if unmeasured > 0 { body += " Mole couldn't measure \(Fmt.plural(unmeasured, "item")), so the total may be higher." }
-        let plan = Plan(kind: "clean", title: "Clean \(Fmt.bytes(sel))?", body: body,
+        let what = sel > 0 ? Fmt.bytes(sel) : Fmt.plural(cleaned.count, "item")
+        let plan = Plan(kind: "clean", title: "Clean \(what)?", body: body,
                         paths: cleaned.map { PlannedPath(path: $0.path, size: $0.size) }, commands: ["mo clean 2>&1"],
-                        confirm: "Clean \(Fmt.bytes(sel))")
+                        confirm: "Clean \(what)")
         guard let ok = await ask(plan) else { return }
+        // "Scan again" in the menu bar can replace the list while the question is open.
+        guard self.scan?.at == previewAt else {
+            show("The list was checked again while the question was open. Look it over, then press Clean.")
+            return
+        }
         guard cleanReady else {
             show("That list got old while the question was open. Checking again first.")
             scanClean(); return
         }
         busy = "Cleaning with Mole…"
-        let (result, freed) = await Mole.clean(ok, keep: keep, emptyTrash: emptyTrash)
+        let (result, freed) = await cleaner(ok, keep, emptyTrash)
         busy = nil
         let said = Self.cleanResult(result, freed: freed)
         ActionRunner.record("clean", freed: freed, note: said.note, code: result.ok ? nil : Int(result.code))

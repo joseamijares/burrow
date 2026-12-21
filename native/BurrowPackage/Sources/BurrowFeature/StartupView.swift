@@ -5,11 +5,20 @@ import SwiftUI
 
 extension BurrowModel {
     /// Reads what starts at login (about 15 seconds: macOS's list is slow to answer).
-    public func scanStartup() async {
+    /// After a removal, a scan already under way may have read the old list: its result is dropped
+    /// and a new one starts when it ends.
+    public func scanStartup(afterRemoval: Bool = false) async {
+        if afterRemoval {
+            startupRemovals += 1
+            while startupLoading { try? await Task.sleep(for: .milliseconds(50)) }
+        }
         guard !startupLoading else { return }
         startupLoading = true
-        startup = await Scanners.startup()
+        let removals = startupRemovals
+        let result = await readStartup()
         startupLoading = false
+        guard removals == startupRemovals else { return }
+        startup = result
         save()
     }
 
@@ -35,11 +44,15 @@ extension BurrowModel {
             }
             show(answer == .removed ? "\(item.name) no longer opens at login." : "\(item.name) was already off macOS's list.")
             save()
-            await scanStartup()
+            await scanStartup(afterRemoval: true)
             if startup?.complete == true, startup?.items.contains(where: { $0.id == item.id && $0.allowed }) == true {
                 startupHelp = item.id
                 show("macOS still lists \(item.name). The steps to remove it by hand are next to it.")
             }
+        case .moved:
+            show("\(item.name) isn't where it was, so Burrow left it alone. Checking the list again.")
+            await scanStartup(afterRemoval: true)
+            if startup?.items.contains(where: { $0.id == item.id }) == true { startupHelp = item.id }
         case .notAllowed:
             show("macOS didn't let Burrow change login items. Turn on System Events under Burrow in Privacy & Security › Automation, or remove it by hand.")
             startupHelp = item.id
@@ -57,6 +70,7 @@ extension BurrowModel {
         if !FileManager.default.fileExists(atPath: item.path) {
             startup?.items.removeAll { $0.id == item.id }
             save()
+            if startupLoading { await scanStartup(afterRemoval: true) }
         }
     }
 

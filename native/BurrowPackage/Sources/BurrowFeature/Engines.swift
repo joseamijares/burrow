@@ -157,12 +157,22 @@ public enum Mole {
     }
 
     /// What `du` says a folder holds, for opening an item in the Clean list.
-    public static func children(of path: String) async -> [CleanItem] {
+    /// The 12 largest things in a folder, plus the parts of it you kept, whatever their size.
+    public static func children(of path: String, kept: Set<String> = []) async -> [CleanItem] {
         let r = await Shell.sh("cd \(Shell.quote(path)) 2>/dev/null && du -sk -- * .[!.]* 2>/dev/null | sort -nr | head -12", timeout: 60)
-        return r.stdout.split(separator: "\n").compactMap { l in
+        var out: [CleanItem] = r.stdout.split(separator: "\n").compactMap { l in
             guard let m = String(l).wholeMatch(of: /(\d+)\t(.+)/), let kb = Double(m.1), kb * 1024 > 1024 * 1024 else { return nil }
             return CleanItem(path: path + "/" + m.2, size: kb * 1024, count: nil)
         }
+        let shown = Set(out.map(\.path))
+        // A kept part inside another kept part is already counted there.
+        let rest = kept.subtracting(shown).filter { p in !kept.contains { p.hasPrefix($0 + "/") } }.sorted()
+        guard !rest.isEmpty else { return out }
+        let k = await Shell.sh("du -sk -- \(rest.map(Shell.quote).joined(separator: " ")) 2>/dev/null", timeout: 60)
+        out += k.stdout.split(separator: "\n").compactMap { l in
+            String(l).wholeMatch(of: /(\d+)\t(.+)/).flatMap { m in Double(m.1).map { CleanItem(path: String(m.2), size: $0 * 1024, count: nil) } }
+        }
+        return out
     }
 
     // MARK: Apps

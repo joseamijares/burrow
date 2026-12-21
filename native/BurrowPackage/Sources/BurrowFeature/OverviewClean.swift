@@ -285,7 +285,8 @@ struct CleanView: View {
         } else {
             ActionBar(title: "\(Fmt.bytes(sel)) selected", note: "Clean deletes the ticked items for good (not to the Trash); apps rebuild caches. The Trash is left alone unless you tick it. Every run is logged in History.") {
                 Button("Always keep unticked") { Task { await model.keepForever() } }.buttonStyle(LinkButton()).disabled(model.keepable.isEmpty)
-                Button("Clean \(Fmt.bytes(sel))") { Task { await model.runClean() } }.buttonStyle(PrimaryButton()).disabled(sel <= 0)
+                Button(sel > 0 ? "Clean \(Fmt.bytes(sel))" : "Clean") { Task { await model.runClean() } }.buttonStyle(PrimaryButton())
+                    .disabled(!model.anythingTicked || model.measuringKept)
             }
         }
     }

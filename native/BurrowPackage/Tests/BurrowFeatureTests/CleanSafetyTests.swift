@@ -23,6 +23,58 @@ import XCTest
         XCTAssertFalse(text.contains("keep [1]"))
     }
 
+    func testUnmeasuredItemsCanBeCleaned() {
+        let m = BurrowModel()
+        m.scan = CleanScan.parse("=== Caches ===\n\(h)/Library/Caches/x  # size unknown\n")
+        XCTAssertEqual(m.cleanSelected, 0)
+        XCTAssertTrue(m.anythingTicked)
+        m.excluded = ["\(h)/Library/Caches/x"]
+        XCTAssertFalse(m.anythingTicked)
+    }
+
+    func testKeptPartIsMeasuredOutsideTheLargestTwelve() async throws {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-kids-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: d) }
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        for n in 1...13 { try Data(repeating: 1, count: 2_000_000).write(to: d.appendingPathComponent("big\(n)")) }
+        try Data(repeating: 1, count: 1_100_000).write(to: d.appendingPathComponent("it's [kept]"))
+        let kept = d.path + "/it's [kept]"
+        let kids = await Mole.children(of: d.path, kept: [kept])
+        XCTAssertEqual(kids.count, 13)
+        XCTAssertGreaterThan(kids.first { $0.path == kept }?.size ?? 0, 1_000_000)
+    }
+
+    func testCleanStopsIfTheListChangedDuringTheQuestion() async throws {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-ask-\(UUID().uuidString)")
+        Paths.supportOverride = d.appendingPathComponent("support"); Paths.moleConfigOverride = d.appendingPathComponent("mole")
+        defer { Paths.supportOverride = nil; Paths.moleConfigOverride = nil; try? FileManager.default.removeItem(at: d) }
+        let m = BurrowModel()
+        m.scan = CleanScan.parse("=== Caches ===\n\(h)/Library/Caches/burrow-test-none  # 1MB\n")
+        m.scanFresh = true
+        m.cleaner = { _, _, _ in XCTFail("cleaned with an old list"); return (.init(code: 1, stdout: "", stderr: ""), 0) }
+        let run = Task { await m.runClean() }
+        while m.pendingPlan == nil { try await Task.sleep(for: .milliseconds(5)) }
+        m.scan?.at = Date().addingTimeInterval(-5)
+        m.answer(true)
+        await run.value
+        XCTAssertNil(m.busy)
+        XCTAssertNotNil(m.scan, "nothing was cleaned and the new list is still there")
+    }
+
+    func testAScanFromBeforeARemovalIsDropped() async {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-scan-\(UUID().uuidString)")
+        Paths.supportOverride = d
+        defer { Paths.supportOverride = nil; try? FileManager.default.removeItem(at: d) }
+        let m = BurrowModel(), old = StartupItem(kind: .app, name: "Old", path: "/Applications/Old.app")
+        m.readStartup = { try? await Task.sleep(for: .milliseconds(200)); return StartupScan(items: [old]) }
+        let early = Task { await m.scanStartup() }
+        while !m.startupLoading { await Task.yield() }
+        m.readStartup = { StartupScan(items: []) }
+        await m.scanStartup(afterRemoval: true)
+        await early.value
+        XCTAssertEqual(m.startup?.items.count, 0)
+    }
+
     func testUnmeasuredRowsAreListed() {
         let s = CleanScan.parse("=== Caches ===\n\(h)/Library/Caches/x  # size unknown\n\(h)/Library/Caches/y  # size unknown, 4 items\n")
         XCTAssertEqual(s.categories.first?.items.map(\.unmeasured), [true, true])
@@ -120,6 +172,7 @@ final class LoginItemTests: XCTestCase {
         XCTAssertEqual(ran("gone\n"), .gone)
         XCTAssertEqual(ran("several\n"), .several)
         XCTAssertEqual(ran("still there\n"), .stillThere)
+        XCTAssertEqual(ran("moved\n"), .moved)
         XCTAssertEqual(ran("", "execution error: Not authorized to send Apple events to System Events. (-1743)", code: 1), .notAllowed)
         if case .failed = ran("", "boom", code: 1) {} else { XCTFail("other errors are failures") }
     }

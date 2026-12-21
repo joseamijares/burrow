@@ -236,6 +236,8 @@ public struct StartupScan: Codable, Sendable {
 public enum LoginItems {
     public enum Answer: Equatable, Sendable {
         case removed, gone, several, stillThere
+        /// An app with that name is listed from another place: it moved, or it's a different app.
+        case moved
         /// Burrow isn't allowed to control System Events (Privacy & Security › Automation).
         case notAllowed
         case failed(String)
@@ -253,6 +255,7 @@ public enum LoginItems {
             case "removed": return .removed
             case "gone": return .gone
             case "several": return .several
+            case "moved": return .moved
             case "still there": return .stillThere
             default: return .failed(r.tail)
             }
