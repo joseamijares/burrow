@@ -44,6 +44,23 @@ import XCTest
         XCTAssertGreaterThan(kids.first { $0.path == kept }?.size ?? 0, 1_000_000)
     }
 
+    func testConfirmationLeavesOutKeptParts() async throws {
+        let m = BurrowModel(), a = "\(h)/Library/Caches/burrow-test-a", b = "\(h)/Library/Caches/burrow-test-b"
+        m.scan = CleanScan.parse("=== Caches ===\n\(a)  # 10MB\n\(b)  # 5MB\n")
+        m.scanFresh = true
+        let sizes = m.scan!.categories[0].items.map(\.size), part = sizes[0] * 0.4
+        m.children[a] = [CleanItem(path: a + "/kept", size: part, count: nil), CleanItem(path: a + "/other", size: 1, count: nil)]
+        m.excluded = [a + "/kept"]
+        m.cleaner = { _, _, _ in XCTFail("nobody said yes"); return (.init(code: 1, stdout: "", stderr: ""), 0) }
+        let run = Task { await m.runClean() }
+        while m.pendingPlan == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let plan = try XCTUnwrap(m.pendingPlan)
+        m.answer(false)
+        await run.value
+        XCTAssertEqual(plan.paths.map(\.size), [sizes[0] - part, sizes[1]])
+        XCTAssertEqual(plan.paths.reduce(0) { $0 + $1.size }, m.cleanSelected, "the rows add up to the total")
+    }
+
     func testCleanStopsIfTheListChangedDuringTheQuestion() async throws {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-ask-\(UUID().uuidString)")
         Paths.supportOverride = d.appendingPathComponent("support"); Paths.moleConfigOverride = d.appendingPathComponent("mole")

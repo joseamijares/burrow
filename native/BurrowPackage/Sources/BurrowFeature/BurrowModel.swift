@@ -268,15 +268,12 @@ public final class BurrowModel {
     var measuringKept: Bool { loadingChildren.contains { p in excluded.contains { $0.hasPrefix(p + "/") } } }
 
     public var cleanSelected: Double {
-        guard let scan else { return 0 }
-        var t = 0.0
-        for c in scan.categories {
-            for it in c.items where !excluded.contains(it.path) {
-                t += it.size
-                for ch in children[it.path] ?? [] where excluded.contains(ch.path) { t -= ch.size }
-            }
-        }
-        return max(0, t)
+        (scan?.categories ?? []).flatMap(\.items).filter { !excluded.contains($0.path) }.reduce(0) { $0 + sizeToClean($1) }
+    }
+
+    /// A ticked row's size without the parts of it you kept.
+    func sizeToClean(_ it: CleanItem) -> Double {
+        max(0, it.size - (children[it.path] ?? []).filter { excluded.contains($0.path) }.reduce(0) { $0 + $1.size })
     }
 
     var oldDefaults: [String] {
@@ -452,7 +449,7 @@ public final class BurrowModel {
         if unmeasured > 0 { body += " Mole couldn't measure \(Fmt.plural(unmeasured, "item")), so the total may be higher." }
         let what = sel > 0 ? Fmt.bytes(sel) : Fmt.plural(cleaned.count, "item")
         let plan = Plan(kind: "clean", title: "Clean \(what)?", body: body,
-                        paths: cleaned.map { PlannedPath(path: $0.path, size: $0.size) }, commands: ["mo clean 2>&1"],
+                        paths: cleaned.map { PlannedPath(path: $0.path, size: sizeToClean($0)) }, commands: ["mo clean 2>&1"],
                         confirm: "Clean \(what)")
         guard let ok = await ask(plan) else { return }
         // "Scan again" in the menu bar can replace the list while the question is open.
