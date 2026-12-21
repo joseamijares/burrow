@@ -28,8 +28,8 @@ extension BurrowModel {
             CleanCategory(name: "User essentials", items: [CleanItem(path: H + "/Library/Caches", size: 4.39 * GB, count: 19), CleanItem(path: H + "/Library/Logs", size: 10.2 * MB, count: 10)]),
             CleanCategory(name: "Browsers", items: [CleanItem(path: H + "/Library/Caches/Google/Chrome", size: 3.07 * GB, count: 7)]),
             CleanCategory(name: "Developer tools", items: [CleanItem(path: H + "/.npm/_cacache", size: 705 * MB, count: 2), CleanItem(path: H + "/.npm/_npx", size: 810 * MB, count: 10)]),
-            CleanCategory(name: "Trash", items: [CleanItem(path: H + "/.Trash", size: 2.2 * GB, count: 40)]),
-        ], at: Date().addingTimeInterval(-240))
+            CleanCategory(name: "Trash", items: [CleanItem(path: H + "/.Trash/Old Timer.app", size: 1.4 * GB, count: 1), CleanItem(path: H + "/.Trash/old-site", size: 0.8 * GB, count: 1)]),
+        ], at: Date().addingTimeInterval(-240)).groupingTrash()
         m.scanFresh = true
         m.excluded = m.defaultExclusions(m.scan!)
         m.old = [

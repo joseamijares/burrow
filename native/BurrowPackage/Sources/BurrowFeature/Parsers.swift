@@ -9,7 +9,22 @@ public struct CleanItem: Codable, Hashable, Sendable, Identifiable {
     public var path: String
     public var size: Double
     public var count: Int?
+    /// Mole couldn't measure it ("size unknown"), but cleaning still deletes it.
+    public var unmeasured: Bool?
     public var id: String { path }
+
+    public init(path: String, size: Double, count: Int?, unmeasured: Bool? = nil) {
+        self.path = path; self.size = size; self.count = count; self.unmeasured = unmeasured
+    }
+
+    public var isTrash: Bool { Self.trashFolder(of: path) == path }
+
+    /// "/Users/you/.Trash" for that folder and anything in it, otherwise nil.
+    static func trashFolder(of path: String, home: String = Paths.home) -> String? {
+        let own = home + "/.Trash"   // a home folder can be on another disk
+        if path == own || path.hasPrefix(own + "/") { return own }
+        return path.firstMatch(of: /^(\/Users\/[^\/]+\/\.Trash)(?:\/|$)/).map { String($0.1) }
+    }
 }
 
 public struct CleanCategory: Codable, Hashable, Sendable, Identifiable {
@@ -24,7 +39,7 @@ public struct CleanScan: Codable, Sendable {
     public var at: Date
     public var total: Double { categories.reduce(0) { $0 + $1.size } }
 
-    /// `=== Category ===` headers, then `path  # 41.4MB[, 12 items]` lines.
+    /// `=== Category ===` headers, then `path  # 41.4MB[, 12 items]` or `path  # size unknown` lines.
     public static func parse(_ text: String, at: Date = Date()) -> CleanScan {
         var cats: [CleanCategory] = []
         for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
@@ -36,9 +51,32 @@ public struct CleanScan: Codable, Sendable {
             }
             if let m = line.firstMatch(of: /^(.+?)\s+#\s+([\d.]+\s*[KMGT]?B)(?:,\s*(\d+)\s+items?)?/), !cats.isEmpty {
                 cats[cats.count - 1].items.append(CleanItem(path: String(m.1), size: Fmt.parseSize(String(m.2)), count: m.3.flatMap { Int($0) }))
+            } else if let m = line.firstMatch(of: /^(.+?)\s+#\s+size unknown(?:,\s*(\d+)\s+items?)?/), !cats.isEmpty {
+                cats[cats.count - 1].items.append(CleanItem(path: String(m.1), size: 0, count: m.2.flatMap { Int($0) }, unmeasured: true))
             }
         }
-        return CleanScan(categories: cats.filter { !$0.items.isEmpty }, at: at)
+        return CleanScan(categories: cats.filter { !$0.items.isEmpty }, at: at).groupingTrash()
+    }
+
+    /// Mole lists each thing in the Trash, but empties it all or not at all: keeping one item
+    /// on its whitelist keeps the whole folder. So Burrow shows the Trash as one row.
+    func groupingTrash() -> CleanScan {
+        var out = self
+        for c in out.categories.indices {
+            var items: [CleanItem] = []
+            for it in out.categories[c].items {
+                guard let trash = CleanItem.trashFolder(of: it.path), trash != it.path else { items.append(it); continue }
+                if let i = items.firstIndex(where: { $0.path == trash }) {
+                    items[i].size += it.size
+                    items[i].count = (items[i].count ?? 0) + 1
+                    if it.unmeasured == true { items[i].unmeasured = true }
+                } else {
+                    items.append(CleanItem(path: trash, size: it.size, count: 1, unmeasured: it.unmeasured))
+                }
+            }
+            out.categories[c].items = items
+        }
+        return out
     }
 }
 

@@ -38,6 +38,32 @@ public struct StartupItem: Codable, Hashable, Sendable, Identifiable {
     public var id: String { "\(kind.rawValue):\(label ?? path)" }
     /// Only agents in your own ~/Library/LaunchAgents can be removed without an admin password.
     public var removable: Bool { kind == .agent && path.hasPrefix(Paths.home + "/Library/LaunchAgents/") && !(label ?? "").hasPrefix("com.jamak.burrow.") }
+    /// Apps in "Open at Login" come off through System Events, which asks once for permission.
+    public var isLoginApp: Bool { kind == .app }
+
+    /// For what Burrow can't remove itself: the steps, in order.
+    public var removalSteps: [String] {
+        let gone = missing || inTrash
+        switch kind {
+        case .app:
+            return ["Open Login Items in System Settings.",
+                    "Under Open at Login, select \(name) and press the minus button."]
+        case .helper:
+            let app = owner ?? name
+            return ["Open Login Items in System Settings.",
+                    "In the list of apps allowed to run in the background, switch off \(app). That stops all of its helpers, not only this one.",
+                    gone ? "To clear the entry too, reinstall \(app), then uninstall it from Burrow's Apps page or with its own uninstaller."
+                         : "To remove it for good, uninstall \(app) from Burrow's Apps page or with its own uninstaller."]
+        case .agent, .daemon:
+            var steps: [String] = []
+            if !gone { steps.append("If you still have \(owner ?? "the app that added it"), uninstall it instead: it can put this file back.") }
+            steps.append("Press Show file. Finder opens with \((path as NSString).lastPathComponent) selected.")
+            steps.append("Drag it to the Trash. \(forEveryone ? "It belongs to all users, so Finder asks for an administrator password." : "")".trimmingCharacters(in: .whitespaces))
+            steps.append("Restart your Mac. Until then it may keep running.")
+            return steps
+        }
+    }
+
     public var isBurrows: Bool { (label ?? "").hasPrefix("com.jamak.burrow.") }
     public var forEveryone: Bool { path.hasPrefix("/Library/") }
 }
@@ -48,6 +74,10 @@ public struct StartupScan: Codable, Sendable {
     /// macOS's own list (the one System Settings shows) was read. When false, only the LaunchAgents
     /// and LaunchDaemons folders were, so apps that open at login and app helpers are missing.
     public var complete = true
+
+    /// Older than this, the saved list is read again when you open the page: apps come and go.
+    public static let lasts: TimeInterval = 10 * 60
+    public func isOld(now: Date = Date()) -> Bool { now.timeIntervalSince(at) > Self.lasts }
 
     public func items(_ k: StartupItem.Kind) -> [StartupItem] { items.filter { $0.kind == k } }
     public var active: [StartupItem] { items.filter { $0.allowed && !$0.isBurrows } }
@@ -199,6 +229,36 @@ public struct StartupScan: Codable, Sendable {
         let keep = d["KeepAlive"]
         let restarts = (keep as? Bool) == true || keep is [String: Any]
         return Job(label: d["Label"] as? String, program: program, restarts: restarts, disabled: d["Disabled"] as? Bool ?? false)
+    }
+}
+
+/// Takes an app off "Open at Login".
+public enum LoginItems {
+    public enum Answer: Equatable, Sendable {
+        case removed, gone, several, stillThere
+        /// Burrow isn't allowed to control System Events (Privacy & Security › Automation).
+        case notAllowed
+        case failed(String)
+    }
+
+    /// The name and path are arguments, never part of the script.
+    static func command(_ item: StartupItem) -> String {
+        let script = Paths.scripts.appendingPathComponent("remove-login-item.applescript").path
+        return "/usr/bin/osascript \(Shell.quote(script)) \(Shell.quote(item.name)) \(Shell.quote(item.path))"
+    }
+
+    static func answer(_ r: Shell.Result) -> Answer {
+        if r.ok {
+            switch r.stdout.trimmingCharacters(in: .whitespacesAndNewlines) {
+            case "removed": return .removed
+            case "gone": return .gone
+            case "several": return .several
+            case "still there": return .stillThere
+            default: return .failed(r.tail)
+            }
+        }
+        if r.stderr.contains("-1743") { return .notAllowed }
+        return .failed(r.timedOut ? "macOS didn't answer in time" : r.tail)
     }
 }
 

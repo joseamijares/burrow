@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Burrow asks System Events to remove an app from your login items when you press Remove.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Burrow looks here for old installers and large files. It only reads, and moves things to the Trash when you ask.</string>
 	<key>NSDocumentsFolderUsageDescription</key>

@@ -26,7 +26,8 @@ same keychain profile and the same secret names.
   - **Overview:** what you can get back and the disk bar, then the next
     scheduled clean, what's worth a look, and memory and CPU right now.
   - **Clean:** Mole's dry run. Untick anything to keep it; unticked paths go
-    on Mole's whitelist for that one run.
+    on Mole's whitelist for that one run. A preview lasts 30 minutes, then
+    Burrow checks again (and keeps what you unticked).
   - **Optimize:** Mole's `mo optimize` preview, each task with Mole's own
     outcome (read through `Scripts/optimize-hook.sh`, loaded via `BASH_ENV`
     for that run only), then one Optimize button. Mole can't ask for the
@@ -67,9 +68,12 @@ same keychain profile and the same secret names.
     (with their launchd label and what they run) and system services (root
     daemons). Each shows whether it's running now and its memory, or when it
     last ran. "Worth a look" lists anything that points to an app in the
-    Trash or a program that's gone. Launch agents in your own Library can be
-    removed (stopped, then moved to the Trash); everything else links to
-    System Settings or shows its file. If macOS doesn't answer, Burrow falls
+    Trash or a program that's gone. Remove takes an app off Open at Login
+    through System Events (`Scripts/remove-login-item.applescript`; macOS asks
+    once for permission), then Burrow reads the list again to check. Launch
+    agents in your own Library are stopped and moved to the Trash. For app
+    helpers and anything for all users, How to remove shows the steps. A
+    saved list older than 10 minutes is read again when you open the page. If macOS doesn't answer, Burrow falls
     back to the LaunchAgents and LaunchDaemons folders.
   - **Apps:** apps with when you last opened each one. Uninstall shows the
     full leftover checklist.
@@ -132,10 +136,11 @@ same keychain profile and the same secret names.
   to that log ("Paths").
 - **Mole's quirks** (lessons from the prototype):
   - Without a terminal, `mo clean` is non-interactive and empties the Trash,
-    so the Trash starts unticked.
-  - Each clean runs with a temporary whitelist: the paths you unticked, plus
-    the cloud folders (`~/Library/CloudStorage`, `~/Library/Mobile
-    Documents`). Mole's own project-cache scan looks inside those.
+    so the Trash starts unticked. Mole lists each thing in it, but keeping one
+    keeps them all, so Burrow shows the Trash as one row.
+  - Each clean runs with a temporary whitelist: the paths you unticked, the
+    Trash unless you ticked it (even if it was empty at the preview), and the
+    cloud folders (`~/Library/CloudStorage`, `~/Library/Mobile Documents`). Mole's own project-cache scan looks inside those.
   - Any whitelist file switches off Mole's built-in defaults. So when you
     have no whitelist of your own, the temporary one starts from those
     defaults (read from Mole's `lib/core/base.sh`). The weekly clean's

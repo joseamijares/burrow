@@ -5,5 +5,9 @@
 	<!-- No app sandbox: Burrow runs Mole (`mo`), git and launchctl as child processes and
 	     reads other apps' caches, which a sandboxed app can't (docs/native-swiftui-scope.md §3).
 	     The hardened runtime stays on; nothing here relaxes it. -->
+	<!-- Login items: taking an app off "Open at Login" goes through System Events. Without this
+	     the hardened runtime refuses before macOS can ask. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
 </dict>
 </plist>
