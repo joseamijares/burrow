@@ -18,7 +18,12 @@ public enum Mole {
 
     public static func latest() async -> String? {
         let r = await Shell.sh("curl -fsSL --max-time 10 https://api.github.com/repos/tw93/Mole/releases/latest | grep -m1 '\"tag_name\"'", timeout: 20)
-        return r.stdout.firstMatch(of: /"tag_name"\s*:\s*"v?([\d.]+)"/).map { String($0.1) }
+        return releaseVersion(r.stdout)
+    }
+
+    /// Mole tags its Mac releases "V1.77.0" (capital V); the Linux and Windows ones end in "-linux" and "-windows".
+    static func releaseVersion(_ json: String) -> String? {
+        json.firstMatch(of: /"tag_name"\s*:\s*"[vV]?([\d.]+)"/).map { String($0.1) }
     }
 
     public static func status() async -> MoleStatus? {
@@ -38,10 +43,10 @@ public enum Mole {
 
     /// The real clean, for an approved plan. Burrow writes a temporary whitelist for
     /// this run: your whitelist (or, if you have none, Mole's own defaults, which a
-    /// whitelist file would otherwise switch off), the paths you unticked, and the
-    /// cloud folders Burrow never cleans. The original is journaled first and put back
+    /// whitelist file would otherwise switch off), the paths you unticked, the
+    /// cloud folders Burrow never cleans, and the Trash unless you ticked it. The original is journaled first and put back
     /// after, and on the next launch if Burrow was quit mid-run (`restoreWhitelistIfInterrupted`).
-    public static func clean(_ approved: Approved, keep: [String]) async -> (result: Shell.Result, freed: Double) {
+    public static func clean(_ approved: Approved, keep: [String], emptyTrash: Bool) async -> (result: Shell.Result, freed: Double) {
         let fm = FileManager.default
         let had = fm.fileExists(atPath: Paths.whitelist.path)
         let original = had ? ((try? String(contentsOf: Paths.whitelist, encoding: .utf8)) ?? "") : ""
@@ -49,16 +54,17 @@ public enum Mole {
         try? fm.createDirectory(at: Paths.appSupport, withIntermediateDirectories: true)
         try? journal?.write(to: Paths.whitelistJournal)
         try? fm.createDirectory(at: Paths.moleConfig, withIntermediateDirectories: true)
-        try? temporaryWhitelist(original: had ? original : nil, keep: keep).write(to: Paths.whitelist, atomically: true, encoding: .utf8)
-        let before = freeBytes()
+        try? temporaryWhitelist(original: had ? original : nil, keep: keep, emptyTrash: emptyTrash).write(to: Paths.whitelist, atomically: true, encoding: .utf8)
+        let before = freeBytes(), started = Date()
         let result = await ActionRunner.run(approved, timeout: 30 * 60)
         let after = freeBytes()
         restoreWhitelist(had: had, original: original)
-        var freed = loggedFreed()
+        var freed = loggedFreed(since: started)
         if freed == nil, let m = Fmt.stripANSI(result.stdout).firstMatch(of: /Space freed:\s*([\d.]+\s*[KMGT]?B)/.ignoresCase()) {
             freed = Fmt.parseSize(String(m.1))
         }
-        return (result, freed ?? max(0, after - before))
+        // The disk's own change is a fair stand-in only when Mole finished.
+        return (result, freed ?? (result.ok ? max(0, after - before) : 0))
     }
 
     /// Cloud folders: deleting there deletes on every device.
@@ -67,12 +73,30 @@ public enum Mole {
         return ["\(h)/Library/CloudStorage", "\(h)/Library/CloudStorage/*", "\(h)/Library/Mobile Documents*"]
     }
 
-    static func temporaryWhitelist(original: String?, keep: [String]) -> String {
+    /// Mole reads whitelist lines as patterns, so "cache [1]" would match "cache 1" and leave
+    /// what's inside the real folder unprotected. Escaped, it means the folder itself.
+    static func whitelistEntry(_ path: String) -> String {
+        path.replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
+    }
+
+    /// The Trash is kept even when the preview didn't list it: something may have been moved there since.
+    static func temporaryWhitelist(original: String?, keep: [String], emptyTrash: Bool = false) -> String {
         var text = original ?? (defaultWhitelist().joined(separator: "\n") + "\n")
         if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
         text += "# Burrow, this run only\n"
-        text += (keep.flatMap { [$0, $0 + "/*"] } + cloudRoots).joined(separator: "\n") + "\n"
+        let trash = emptyTrash ? [] : ["\(Paths.home)/.Trash", "\(Paths.home)/.Trash/*"]
+        text += (keep.map(whitelistEntry).flatMap { [$0, $0 + "/*"] } + trash + cloudRoots).joined(separator: "\n") + "\n"
         return text
+    }
+
+    /// DEFAULT_WHITELIST_PATTERNS from Mole's base.sh, with its variables filled in.
+    static func defaultPatterns(in text: String, home: String) -> [String] {
+        guard let block = text.firstMatch(of: /DEFAULT_WHITELIST_PATTERNS=\(\n([\s\S]*?)\n\)/) else { return [] }
+        return block.1.split(separator: "\n").compactMap { $0.firstMatch(of: /^\s*"([^"]+)"/).map { String($0.1) } }.map {
+            $0.replacingOccurrences(of: "$HOME", with: home)
+                .replacingOccurrences(of: "$FINDER_METADATA_SENTINEL", with: "FINDER_METADATA")
+                .replacingOccurrences(of: "$DS_STORE_SENTINEL", with: "DS_STORE")
+        }
     }
 
     /// Mole's built-in whitelist (DEFAULT_WHITELIST_PATTERNS in its lib/core/base.sh),
@@ -89,10 +113,8 @@ public enum Mole {
             guard let real = try? FileManager.default.destinationOfSymbolicLink(atPath: mo) else { continue }
             let bin = URL(fileURLWithPath: real, relativeTo: URL(fileURLWithPath: mo).deletingLastPathComponent()).standardizedFileURL
             let base = bin.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("libexec/lib/core/base.sh")
-            guard let text = try? String(contentsOf: base, encoding: .utf8),
-                  let block = text.firstMatch(of: /DEFAULT_WHITELIST_PATTERNS=\(([^)]*)\)/) else { continue }
-            let items = block.1.matches(of: /"([^"]+)"/).map { String($0.1).replacingOccurrences(of: "$HOME", with: h)
-                .replacingOccurrences(of: "$FINDER_METADATA_SENTINEL", with: "FINDER_METADATA") }
+            guard let text = try? String(contentsOf: base, encoding: .utf8) else { continue }
+            let items = defaultPatterns(in: text, home: h)
             if !items.isEmpty { return items }
         }
         return fallback
@@ -109,18 +131,22 @@ public enum Mole {
         restoreWhitelist(had: o["had"] as? Bool ?? false, original: o["orig"] as? String ?? "")
     }
 
-    /// Adds paths to Mole's whitelist for good ("Always keep unticked").
+    /// Adds paths to Mole's whitelist for good ("Always keep unticked"). A new whitelist starts
+    /// from Mole's own defaults, which stop applying once the file exists.
     public static func keepForever(_ paths: [String]) {
-        var text = (try? String(contentsOf: Paths.whitelist, encoding: .utf8)) ?? ""
+        let paths = paths.map(whitelistEntry)
+        var text = (try? String(contentsOf: Paths.whitelist, encoding: .utf8)) ?? defaultWhitelist().joined(separator: "\n")
         if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
         text += paths.joined(separator: "\n") + "\n"
         try? FileManager.default.createDirectory(at: Paths.moleConfig, withIntermediateDirectories: true)
         try? text.write(to: Paths.whitelist, atomically: true, encoding: .utf8)
     }
 
-    static func loggedFreed() -> Double? {
+    /// What Mole logged for a clean that ended after `start` (its log has whole seconds), not an earlier run's figure.
+    static func loggedFreed(since start: Date) -> Double? {
+        let now = Date()
         for p in ["Library/Logs/mole/operations.log", ".config/mole/operations.log"] {
-            if let t = try? String(contentsOfFile: Paths.home + "/" + p, encoding: .utf8), let f = moleLoggedFreed(t) { return f }
+            if let t = try? String(contentsOfFile: Paths.home + "/" + p, encoding: .utf8), let f = moleLoggedFreed(t, within: now.timeIntervalSince(start) + 1, now: now) { return f }
         }
         return nil
     }
@@ -131,12 +157,22 @@ public enum Mole {
     }
 
     /// What `du` says a folder holds, for opening an item in the Clean list.
-    public static func children(of path: String) async -> [CleanItem] {
+    /// The 12 largest things in a folder, plus the parts of it you kept, whatever their size.
+    public static func children(of path: String, kept: Set<String> = []) async -> [CleanItem] {
         let r = await Shell.sh("cd \(Shell.quote(path)) 2>/dev/null && du -sk -- * .[!.]* 2>/dev/null | sort -nr | head -12", timeout: 60)
-        return r.stdout.split(separator: "\n").compactMap { l in
+        var out: [CleanItem] = r.stdout.split(separator: "\n").compactMap { l in
             guard let m = String(l).wholeMatch(of: /(\d+)\t(.+)/), let kb = Double(m.1), kb * 1024 > 1024 * 1024 else { return nil }
             return CleanItem(path: path + "/" + m.2, size: kb * 1024, count: nil)
         }
+        let shown = Set(out.map(\.path))
+        // A kept part inside another kept part is already counted there.
+        let rest = kept.subtracting(shown).filter { p in !kept.contains { p.hasPrefix($0 + "/") } }.sorted()
+        guard !rest.isEmpty else { return out }
+        let k = await Shell.sh("du -sk -- \(rest.map(Shell.quote).joined(separator: " ")) 2>/dev/null", timeout: 60)
+        out += k.stdout.split(separator: "\n").compactMap { l in
+            String(l).wholeMatch(of: /(\d+)\t(.+)/).flatMap { m in Double(m.1).map { CleanItem(path: String(m.2), size: $0 * 1024, count: nil) } }
+        }
+        return out
     }
 
     // MARK: Apps

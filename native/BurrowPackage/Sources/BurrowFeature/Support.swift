@@ -33,7 +33,7 @@ public enum Paths {
         try fm.createDirectory(at: scripts, withIntermediateDirectories: true)
         try fm.createDirectory(at: logs, withIntermediateDirectories: true)
         guard let src = Bundle.module.url(forResource: "Scripts", withExtension: nil) else { return }
-        for name in try fm.contentsOfDirectory(atPath: src.path) where name.hasSuffix(".sh") {
+        for name in try fm.contentsOfDirectory(atPath: src.path) where name.hasSuffix(".sh") || name.hasSuffix(".applescript") {
             let data = try Data(contentsOf: src.appendingPathComponent(name))
             let dest = scripts.appendingPathComponent(name)
             if (try? Data(contentsOf: dest)) != data { try data.write(to: dest, options: .atomic) }

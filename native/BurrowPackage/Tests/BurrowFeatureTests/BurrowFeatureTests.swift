@@ -181,8 +181,14 @@ final class GuardTests: XCTestCase {
         XCTAssertNil(Guard.protectedFromCleaning("/Users/you/.Trash", home: home))
     }
 
+    /// Mole lists each thing in the Trash, never the folder itself.
     func testTrashDefaultsUnticked() async {
-        let scan = CleanScan.parse("=== Trash ===\n/Users/you/.Trash  # 1GB\n=== Cloud ===\n\(NSHomeDirectory())/Library/CloudStorage/G/x/node_modules  # 1GB\n=== Caches ===\n/Users/you/Library/Caches/a  # 1GB\n")
+        let scan = CleanScan.parse("=== User essentials ===\n/Users/you/.Trash/Old Timer.app  # 1GB\n/Users/you/.Trash/Notes # 2.zip  # 512MB\n/Users/you/.Trash/huge  # size unknown\n/Users/you/.Trashy/x  # 1MB\n=== Cloud ===\n\(NSHomeDirectory())/Library/CloudStorage/G/x/node_modules  # 1GB\n=== Caches ===\n/Users/you/Library/Caches/a  # 1GB\n")
+        let trash = scan.categories[0].items[0]
+        XCTAssertEqual(scan.categories[0].items.map(\.path), ["/Users/you/.Trash", "/Users/you/.Trashy/x"], "one row for the whole Trash")
+        XCTAssertEqual(trash.count, 3)
+        XCTAssertEqual(trash.size, 1.5 * Fmt.GB)
+        XCTAssertEqual(trash.unmeasured, true)
         let excluded = await MainActor.run { BurrowModel().defaultExclusions(scan) }
         XCTAssertTrue(excluded.contains("/Users/you/.Trash"))
         XCTAssertTrue(excluded.contains { $0.contains("CloudStorage") })
@@ -232,7 +238,7 @@ final class WhitelistTests: XCTestCase {
     var seen: String { (try? String(contentsOf: tmp.appendingPathComponent("seen"), encoding: .utf8)) ?? "" }
 
     func testNoWhitelistGetsMoleDefaultsThenIsRemoved() async {
-        _ = await Mole.clean(plan(), keep: ["/Users/you/Library/Caches/keep"])
+        _ = await Mole.clean(plan(), keep: ["/Users/you/Library/Caches/keep"], emptyTrash: false)
         XCTAssertTrue(seen.contains("Library/Mobile Documents*"), "Mole's defaults stay in force")
         XCTAssertTrue(seen.contains("FINDER_METADATA"))
         XCTAssertTrue(seen.contains("/Users/you/Library/Caches/keep/*"))
@@ -244,7 +250,7 @@ final class WhitelistTests: XCTestCase {
     func testExistingWhitelistIsKeptAndRestored() async throws {
         try FileManager.default.createDirectory(at: Paths.moleConfig, withIntermediateDirectories: true)
         try "/Users/you/mine\n".write(to: Paths.whitelist, atomically: true, encoding: .utf8)
-        _ = await Mole.clean(plan(), keep: [])
+        _ = await Mole.clean(plan(), keep: [], emptyTrash: false)
         XCTAssertTrue(seen.hasPrefix("/Users/you/mine\n"))
         XCTAssertFalse(seen.contains("FINDER_METADATA"), "your whitelist replaces Mole's defaults, as before")
         XCTAssertEqual(try String(contentsOf: Paths.whitelist, encoding: .utf8), "/Users/you/mine\n")
@@ -330,6 +336,10 @@ final class SnapshotTests: XCTestCase {
         }
         model.tab = .processes
         render(RootView(model: model), size: CGSize(width: 1280, height: 2300), appearance: .aqua, to: "\(dir)/burrow-processes-full.png")
+        model.tab = .startup
+        model.startupHelp = model.startup?.items.first { $0.name == "Keeper Browser Helper" }?.id
+        render(RootView(model: model), size: CGSize(width: 1280, height: 1900), appearance: .aqua, to: "\(dir)/burrow-startup-steps.png")
+        model.startupHelp = nil
         model.tab = .optimize
         render(RootView(model: model, updates: Updates(preview: "27.2", available: "27.3")), size: CGSize(width: 1060, height: 640), appearance: .aqua, to: "\(dir)/burrow-optimize-narrow.png")
         model.moleLatest = "1.75.0"

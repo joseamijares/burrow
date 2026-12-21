@@ -111,6 +111,11 @@ public final class BurrowModel {
     /// What starts at login (Login items). Read on the first visit, then on request.
     public var startup: StartupScan?
     public var startupLoading = false
+    /// Counts removals, so a scan that started before one doesn't bring the item back.
+    @ObservationIgnored var startupRemovals = 0
+    @ObservationIgnored var readStartup: @Sendable () async -> StartupScan = { await Scanners.startup() }
+    /// The item whose "How to remove" steps are open.
+    public var startupHelp: String?
     public var optimizeProgress: String?
 
     // Schedules and history
@@ -171,7 +176,7 @@ public final class BurrowModel {
             when = Self.prototypeSchedules()
             return
         }
-        scan = s.scan; apps = s.apps; tools = s.tools; old = s.old; dev = s.dev
+        scan = s.scan?.groupingTrash(); apps = s.apps; tools = s.tools; old = s.old; dev = s.dev
         when = s.when ?? Self.prototypeSchedules()
         moleLatest = s.moleLatest; moleCheckedAt = s.moleCheckedAt
         optimize = s.optimize
@@ -257,16 +262,18 @@ public final class BurrowModel {
 
     // MARK: Numbers
 
+    /// Something is ticked, even if Mole couldn't measure it.
+    var anythingTicked: Bool { scan?.categories.contains { $0.items.contains { !excluded.contains($0.path) } } ?? false }
+    /// A part you kept is still being measured, so the total isn't right yet.
+    var measuringKept: Bool { loadingChildren.contains { p in excluded.contains { $0.hasPrefix(p + "/") } } }
+
     public var cleanSelected: Double {
-        guard let scan else { return 0 }
-        var t = 0.0
-        for c in scan.categories {
-            for it in c.items where !excluded.contains(it.path) {
-                t += it.size
-                for ch in children[it.path] ?? [] where excluded.contains(ch.path) { t -= ch.size }
-            }
-        }
-        return max(0, t)
+        (scan?.categories ?? []).flatMap(\.items).filter { !excluded.contains($0.path) }.reduce(0) { $0 + sizeToClean($1) }
+    }
+
+    /// A ticked row's size without the parts of it you kept.
+    func sizeToClean(_ it: CleanItem) -> Double {
+        max(0, it.size - (children[it.path] ?? []).filter { excluded.contains($0.path) }.reduce(0) { $0 + $1.size })
     }
 
     var oldDefaults: [String] {
@@ -312,6 +319,7 @@ public final class BurrowModel {
     /// Burrow asks once every two minutes (the menu bar panel asks again when it opens).
     func tick() async {
         ticks += 1
+        if scanFresh && !cleanReady { scanFresh = false }
         guard windowVisible || ticks % 6 == 0 else { return }
         await refreshStatus()
     }
@@ -357,11 +365,24 @@ public final class BurrowModel {
         for c in scan.categories {
             for i in c.items {
                 // The Trash is Burrow's undo for everything it moves there: unticked unless you tick it.
-                if i.path.hasSuffix("/.Trash") { out.insert(i.path) }
+                if i.isTrash { out.insert(i.path) }
                 if let why = Guard.protectedFromCleaning(i.path) { out.insert(i.path); protectedInScan[i.path] = why }
             }
         }
         return out
+    }
+
+    /// Mole looks again when it cleans, so an old preview no longer says what would go.
+    static let previewLasts: TimeInterval = 30 * 60
+    var cleanReady: Bool { scanFresh && Date().timeIntervalSince(scan?.at ?? .distantPast) < Self.previewLasts }
+
+    /// What stays unticked after a new check: the defaults, plus what you had unticked that is still listed.
+    /// A ticked Trash is never carried over.
+    func exclusions(for new: CleanScan, keeping before: Set<String>) -> Set<String> {
+        let listed = Set(new.categories.flatMap(\.items).map(\.path))
+        return defaultExclusions(new).union(before.filter { p in
+            listed.contains(p) || listed.contains { p.hasPrefix($0 + "/") }
+        })
     }
 
     public func scanClean() {
@@ -376,7 +397,11 @@ public final class BurrowModel {
             scanProgress = nil
             children = [:]
             expanded = []
-            excluded = defaultExclusions(result)
+            excluded = exclusions(for: result, keeping: excluded)
+            // Reopen the folders you kept part of, so the total leaves those parts out.
+            let rows = result.categories.flatMap(\.items), listed = Set(rows.map(\.path))
+            let parts = excluded.subtracting(listed)
+            for it in rows where parts.contains(where: { $0.hasPrefix(it.path + "/") }) { expand(it) }
             save()
             if result.categories.isEmpty { show("Mole found nothing to clean right now.") }
         }
@@ -399,32 +424,52 @@ public final class BurrowModel {
         expanded.insert(item.path)
         guard children[item.path] == nil else { return }
         loadingChildren.insert(item.path)
+        let kept = excluded.filter { $0.hasPrefix(item.path + "/") }
         Task {
-            children[item.path] = await Mole.children(of: item.path)
+            children[item.path] = await Mole.children(of: item.path, kept: kept)
             loadingChildren.remove(item.path)
         }
     }
 
+    /// Tests put a stand-in here, so none of them can reach a real clean.
+    @ObservationIgnored var cleaner: @Sendable (Approved, [String], Bool) async -> (result: Shell.Result, freed: Double) = {
+        await Mole.clean($0, keep: $1, emptyTrash: $2)
+    }
+
     public func runClean() async {
-        guard scanFresh, let scan else { scanClean(); return }
-        let sel = cleanSelected
+        guard cleanReady, let scan else { scanClean(); return }
+        let sel = cleanSelected, previewAt = scan.at
         let keep = Array(excluded).sorted()
-        let trashKept = keep.contains { $0.hasSuffix("/.Trash") } || !scan.categories.flatMap(\.items).contains { $0.path.hasSuffix("/.Trash") }
-        var body = "Mole deletes these caches, logs and leftovers for good. Apps rebuild caches as needed."
-        if !trashKept { body += " Mole also empties the Trash, including anything Burrow moved there." }
-        if !keep.isEmpty { body += " \(Fmt.plural(keep.count, "item")) you unticked stay." }
         let cleaned = scan.categories.flatMap(\.items).filter { !excluded.contains($0.path) }
-        let plan = Plan(kind: "clean", title: "Clean \(Fmt.bytes(sel))?", body: body,
-                        paths: cleaned.map { PlannedPath(path: $0.path, size: $0.size) }, commands: ["mo clean 2>&1"],
-                        confirm: "Clean \(Fmt.bytes(sel))")
+        let emptyTrash = cleaned.contains(where: \.isTrash)
+        let unmeasured = cleaned.count { $0.unmeasured == true }
+        var body = "Mole deletes these caches, logs and leftovers for good. Apps rebuild caches as needed."
+        if emptyTrash { body += " Mole also empties the Trash, including anything Burrow moved there." }
+        if !keep.isEmpty { body += " \(Fmt.plural(keep.count, "item")) you unticked stay." }
+        if unmeasured > 0 { body += " Mole couldn't measure \(Fmt.plural(unmeasured, "item")), so the total may be higher." }
+        let what = sel > 0 ? Fmt.bytes(sel) : Fmt.plural(cleaned.count, "item")
+        let plan = Plan(kind: "clean", title: "Clean \(what)?", body: body,
+                        paths: cleaned.map { PlannedPath(path: $0.path, size: sizeToClean($0)) }, commands: ["mo clean 2>&1"],
+                        confirm: "Clean \(what)")
         guard let ok = await ask(plan) else { return }
+        // "Scan again" in the menu bar can replace the list while the question is open.
+        guard self.scan?.at == previewAt else {
+            show("The list was checked again while the question was open. Look it over, then press Clean.")
+            return
+        }
+        guard cleanReady else {
+            show("That list got old while the question was open. Checking again first.")
+            scanClean(); return
+        }
         busy = "Cleaning with Mole…"
-        let (result, freed) = await Mole.clean(ok, keep: keep)
+        let (result, freed) = await cleaner(ok, keep, emptyTrash)
         busy = nil
-        ActionRunner.record("clean", freed: freed, note: result.ok ? nil : "Mole exited with \(result.code)", code: result.ok ? nil : Int(result.code))
+        let said = Self.cleanResult(result, freed: freed)
+        ActionRunner.record("clean", freed: freed, note: said.note, code: result.ok ? nil : Int(result.code))
         history = History.load()
-        notify("Burrow freed \(Fmt.bytes(freed)).")
-        show("Cleaned. \(Fmt.bytes(freed)) freed.")
+        notify(said.notification)
+        show(said.toast)
+        excluded = []   // what you unticked was for this run only
         self.scan = nil
         scanFresh = false
         save()
@@ -432,8 +477,22 @@ public final class BurrowModel {
         await refreshStatus()
     }
 
+    /// What to say after a clean: "Cleaned" only when Mole finished.
+    static func cleanResult(_ r: Shell.Result, freed: Double) -> (note: String?, notification: String, toast: String) {
+        if r.ok { return (nil, "Burrow freed \(Fmt.bytes(freed)).", "Cleaned. \(Fmt.bytes(freed)) freed.") }
+        let some = freed > 0 ? " \(Fmt.bytes(freed)) was freed before it stopped." : ""
+        if r.timedOut {
+            return ("Stopped after 30 minutes", "The clean didn't finish.\(some)", "The clean took over 30 minutes and was stopped.\(some)")
+        }
+        return ("Mole exited with \(r.code)", "The clean didn't finish.\(some)", "Mole stopped with an error (\(r.code)).\(some) \(r.tail)")
+    }
+
+    /// What "Always keep unticked" would add. Not the Trash: it stays unticked by itself, and on
+    /// Mole's whitelist it could never be ticked again.
+    var keepable: [String] { excluded.filter { CleanItem.trashFolder(of: $0) == nil }.sorted() }
+
     public func keepForever() async {
-        let keep = Array(excluded).sorted()
+        let keep = keepable
         guard !keep.isEmpty, await ask(Plan(kind: "whitelist", title: "Always keep these?",
                                             body: "Adds them to Mole's whitelist, so neither Burrow nor mo clean will delete them again.",
                                             paths: keep.map { PlannedPath(path: $0, size: 0) }, confirm: "Add to whitelist", destructive: false)) != nil else { return }
@@ -515,6 +574,10 @@ public final class BurrowModel {
         if r.ok { optimize?.notes.removeAll { $0 == p.detail || $0.contains("kill -TERM \(p.pid)") } ; save() }
     }
 
+    public func openAutomationSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
+    }
+
     public func openLoginItems() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!)
     }
@@ -528,9 +591,10 @@ public final class BurrowModel {
 
     public func updateMole() async {
         guard let to = moleUpdate else { return }
-        let cmd = moleViaBrew ? "brew upgrade mole 2>&1" : "mo update 2>&1"
+        // Burrow runs Homebrew without its automatic update, so ask for one, or it won't know the new version.
+        let cmd = moleViaBrew ? "brew update 2>&1 && brew upgrade mole 2>&1" : "mo update 2>&1"
         guard let ok = await ask(Plan(kind: "mole-update", title: "Update Mole to \(to)?",
-                                      body: moleViaBrew ? "Runs brew upgrade mole. Your whitelist and settings stay." : "Runs mo update. Your whitelist and settings stay.",
+                                      body: moleViaBrew ? "Runs brew update, then brew upgrade mole. Your whitelist and settings stay." : "Runs mo update. Your whitelist and settings stay.",
                                       commands: [cmd], confirm: "Update Mole", destructive: false)) else { return }
         moleUpdating = true
         busy = "Updating Mole…"
@@ -538,7 +602,9 @@ public final class BurrowModel {
         moleVersion = await Mole.version().version
         busy = nil
         moleUpdating = false
-        show(r.ok ? "Mole is now \(moleVersion)." : "Mole update failed: \(r.tail)")
+        if !r.ok { show("Mole update failed: \(r.tail)") }
+        else if Self.newer(to, than: moleVersion) { show("Mole is still \(moleVersion). \(moleViaBrew ? "Homebrew may not have \(to) yet; try again later." : "Try mo update in Terminal.")") }
+        else { show("Mole is now \(moleVersion).") }
     }
 
     public func installMole() async {

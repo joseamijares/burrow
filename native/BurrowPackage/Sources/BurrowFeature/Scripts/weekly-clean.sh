@@ -10,7 +10,7 @@ mkdir -p "$(dirname "$W")"
 # (DEFAULT_WHITELIST_PATTERNS in Mole's lib/core/base.sh; Mole 1.74's copy as a fallback).
 if [ "$had" = 0 ]; then
   base="$(dirname "$(readlink -f "$(command -v mo)")")/../libexec/lib/core/base.sh"
-  defaults=$(awk '/DEFAULT_WHITELIST_PATTERNS=\(/{p=1;next} p&&/^\)/{exit} p' "$base" 2>/dev/null | sed -n 's/^ *"\(.*\)"$/\1/p' | sed "s|\$HOME|$HOME|; s|\$FINDER_METADATA_SENTINEL|FINDER_METADATA|")
+  defaults=$(awk '/DEFAULT_WHITELIST_PATTERNS=\(/{p=1;next} p&&/^\)/{exit} p' "$base" 2>/dev/null | sed -n 's/^ *"\(.*\)"$/\1/p' | sed "s|\$HOME|$HOME|; s|\$FINDER_METADATA_SENTINEL|FINDER_METADATA|; s|\$DS_STORE_SENTINEL|DS_STORE|")
   if [ -z "$defaults" ]; then
     defaults=$(printf '%s\n' "$HOME/Library/Caches/ms-playwright*" "$HOME/Library/Caches/camoufox*" "$HOME/Library/Caches/Cypress*" \
       "$HOME/.gradle/caches/*" "$HOME/.gradle/daemon/*" "$HOME/.ollama/models/*" "$HOME/Library/Caches/com.nssurge.surge-mac/*" \

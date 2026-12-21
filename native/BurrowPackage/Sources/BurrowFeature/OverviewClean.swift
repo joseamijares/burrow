@@ -202,7 +202,7 @@ struct CleanView: View {
                     Rectangle().fill(Ink.ink).frame(height: 1)
                     ForEach(scan.categories) { c in category(c) }
                 }
-                Lede(text: "Mole skips anything in use and anything on its whitelist (~/.config/mole/whitelist). Items you untick are added to the whitelist for this run only. The Trash starts unticked: it's your undo for everything Burrow moves there.", size: 13)
+                Lede(text: "Mole skips anything in use and anything on its whitelist (~/.config/mole/whitelist). Items you untick are added to the whitelist for this run only. The Trash starts unticked: it's your undo for everything Burrow moves there. Mole empties all of it or none of it.", size: 13)
             } bar: { bar }
         } else {
             Page {
@@ -244,7 +244,7 @@ struct CleanView: View {
             .buttonStyle(.plain)
             Text(Paths.short(it.path)).font(Typo.mono(12)).foregroundStyle(on ? Ink.ink : Ink.muted).lineLimit(1).truncationMode(.middle)
             Spacer()
-            Text([it.count.map { "\($0) items" }, on ? nil : guarded.map { "kept, \($0)" } ?? "kept"].compactMap { $0 }.joined(separator: " · "))
+            Text([it.count.map { Fmt.plural($0, "item") }, it.unmeasured == true ? "size unknown" : nil, on ? nil : guarded.map { "kept, \($0)" } ?? "kept"].compactMap { $0 }.joined(separator: " · "))
                 .font(Typo.body(13)).foregroundStyle(Ink.muted2)
             SizeText(bytes: it.size)
         }
@@ -255,7 +255,8 @@ struct CleanView: View {
                 else if (model.children[it.path] ?? []).isEmpty { Text("Nothing large inside.").foregroundStyle(Ink.muted).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading) }
                 ForEach(model.children[it.path] ?? []) { k in
                     HStack(spacing: 10) {
-                        Checkbox(on && !model.excluded.contains(k.path)) { model.toggle(path: k.path) }.disabled(!on)
+                        // The Trash goes as a whole or not at all, so its items have no checkbox of their own.
+                        if !it.isTrash { Checkbox(on && !model.excluded.contains(k.path)) { model.toggle(path: k.path) }.disabled(!on) }
                         Text((k.path as NSString).lastPathComponent).font(Typo.mono(12)).lineLimit(1)
                         Spacer()
                         SizeText(bytes: k.size)
@@ -278,13 +279,14 @@ struct CleanView: View {
                 Button("Clean") {}.buttonStyle(PrimaryButton()).disabled(true)
             }
         } else if !model.scanFresh {
-            ActionBar(title: "One quick check first", note: "This list is from an earlier session. Burrow re-checks so you approve exactly what is there now, then the Clean button turns on.") {
+            ActionBar(title: "One quick check first", note: "This list is over 30 minutes old or from an earlier session. Burrow re-checks so you approve exactly what is there now, then the Clean button turns on.") {
                 Button { model.scanClean() } label: { Label("Check now", systemImage: "arrow.clockwise") }.buttonStyle(PrimaryButton())
             }
         } else {
             ActionBar(title: "\(Fmt.bytes(sel)) selected", note: "Clean deletes the ticked items for good (not to the Trash); apps rebuild caches. The Trash is left alone unless you tick it. Every run is logged in History.") {
-                Button("Always keep unticked") { Task { await model.keepForever() } }.buttonStyle(LinkButton()).disabled(model.excluded.isEmpty)
-                Button("Clean \(Fmt.bytes(sel))") { Task { await model.runClean() } }.buttonStyle(PrimaryButton()).disabled(sel <= 0)
+                Button("Always keep unticked") { Task { await model.keepForever() } }.buttonStyle(LinkButton()).disabled(model.keepable.isEmpty)
+                Button(sel > 0 ? "Clean \(Fmt.bytes(sel))" : "Clean") { Task { await model.runClean() } }.buttonStyle(PrimaryButton())
+                    .disabled(!model.anythingTicked || model.measuringKept)
             }
         }
     }

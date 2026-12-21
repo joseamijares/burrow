@@ -5,12 +5,62 @@ import SwiftUI
 
 extension BurrowModel {
     /// Reads what starts at login (about 15 seconds: macOS's list is slow to answer).
-    public func scanStartup() async {
+    /// After a removal, a scan already under way may have read the old list: its result is dropped
+    /// and a new one starts when it ends.
+    public func scanStartup(afterRemoval: Bool = false) async {
+        if afterRemoval {
+            startupRemovals += 1
+            while startupLoading { try? await Task.sleep(for: .milliseconds(50)) }
+        }
         guard !startupLoading else { return }
         startupLoading = true
-        startup = await Scanners.startup()
+        let removals = startupRemovals
+        let result = await readStartup()
         startupLoading = false
+        guard removals == startupRemovals else { return }
+        startup = result
         save()
+    }
+
+    /// Takes an app off "Open at Login", then reads macOS's list again to be sure.
+    public func removeLoginItem(_ item: StartupItem) async {
+        guard item.isLoginApp, busy == nil else { return }
+        let gone = item.missing || item.inTrash
+        let body = gone ? "The app is already gone; this clears what it left in macOS's list."
+            : "It no longer opens when you log in. The app itself stays, and keeps running if it's open now. If it has its own \u{201C}open at login\u{201D} setting, it may add itself back."
+        guard let ok = await ask(Plan(kind: "login-item", title: "Remove \(item.name) from login items?",
+                                      body: body + " The first time, macOS asks whether Burrow may control System Events. Choose Allow.",
+                                      commands: [LoginItems.command(item)], confirm: "Remove", destructive: false, note: item.name)) else { return }
+        busy = "Removing \(item.name)…"
+        // Long enough to read and answer macOS's question.
+        let answer = LoginItems.answer(await ActionRunner.run(ok, timeout: 120))
+        busy = nil
+        switch answer {
+        case .removed, .gone:
+            startup?.items.removeAll { $0.id == item.id }
+            if answer == .removed {
+                ActionRunner.record("login-item", freed: 0, note: item.name)
+                history = History.load()
+            }
+            show(answer == .removed ? "\(item.name) no longer opens at login." : "\(item.name) was already off macOS's list.")
+            save()
+            await scanStartup(afterRemoval: true)
+            if startup?.complete == true, startup?.items.contains(where: { $0.id == item.id && $0.allowed }) == true {
+                startupHelp = item.id
+                show("macOS still lists \(item.name). The steps to remove it by hand are next to it.")
+            }
+        case .moved:
+            show("\(item.name) isn't where it was, so Burrow left it alone. Checking the list again.")
+            await scanStartup(afterRemoval: true)
+            if startup?.items.contains(where: { $0.id == item.id }) == true { startupHelp = item.id }
+        case .notAllowed:
+            show("macOS didn't let Burrow change login items. Turn on System Events under Burrow in Privacy & Security › Automation, or remove it by hand.")
+            startupHelp = item.id
+        case .several, .stillThere, .failed:
+            startupHelp = item.id
+            if case .failed(let why) = answer { show("Could not remove \(item.name): \(why)") }
+            else { show("Burrow couldn't remove \(item.name). The steps to do it by hand are next to it.") }
+        }
     }
 
     /// Removes one of your own launch agents (to the Trash, after stopping it).
@@ -20,6 +70,7 @@ extension BurrowModel {
         if !FileManager.default.fileExists(atPath: item.path) {
             startup?.items.removeAll { $0.id == item.id }
             save()
+            if startupLoading { await scanStartup(afterRemoval: true) }
         }
     }
 
@@ -61,13 +112,14 @@ struct StartupView: View {
                 helpers(s)
                 agents(s)
                 daemons(s)
-                Lede(text: "This is the list System Settings › General › Login Items & Extensions shows. To stop an app opening at login, or to switch off an app's helpers, use the switches there. Burrow can remove launch agents in your own Library; the ones for all users need an admin.", size: 13)
+                Lede(text: "This is the list System Settings › General › Login Items & Extensions shows. Burrow can take apps off it and remove launch agents in your own Library. App helpers are switched off in System Settings, and anything for all users needs an administrator password: How to remove has the steps.", size: 13)
             } else {
                 Progress(text: "Reading what starts at login. macOS takes about 15 seconds to answer…")
             }
         }
         .task {
-            if model.startup == nil { await model.scanStartup() }
+            // A saved list can be weeks old; show it, but read it again.
+            if model.startup?.isOld() ?? true, model.liveProcesses { await model.scanStartup() }
         }
         .task {
             // Running or not, and memory: refreshed while the page is open.
@@ -111,15 +163,40 @@ struct StartupView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         fix(i).frame(width: 140, alignment: .trailing)
                     }
+                    steps(i)
                 }
             }
         }
     }
 
     @ViewBuilder func fix(_ i: StartupItem) -> some View {
-        if i.removable { Button("Remove") { Task { await model.remove(i) } }.buttonStyle(LinkButton(negative: true)) }
-        else if i.kind == .agent || i.kind == .daemon { Button("Show file") { model.reveal(i.path) }.buttonStyle(LinkButton()) }
-        else { Button("Open Login Items") { model.openLoginItems() }.buttonStyle(LinkButton()) }
+        if i.isLoginApp { Button("Remove") { Task { await model.removeLoginItem(i) } }.buttonStyle(LinkButton(negative: true)).disabled(model.busy != nil) }
+        else if i.removable { Button("Remove") { Task { await model.remove(i) } }.buttonStyle(LinkButton(negative: true)) }
+        else { Button("How to remove") { model.startupHelp = model.startupHelp == i.id ? nil : i.id }.buttonStyle(LinkButton()) }
+    }
+
+    /// The steps, under the row they belong to. In a list, so the row above keeps its rule.
+    @ViewBuilder func steps(_ i: StartupItem) -> some View {
+        if model.startupHelp == i.id {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(i.removalSteps.enumerated()), id: \.offset) { n, s in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("\(n + 1)").font(Typo.mono(12)).foregroundStyle(Ink.muted)
+                        Text(s).font(Typo.body(14)).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                HStack(spacing: 20) {
+                    if i.kind == .agent || i.kind == .daemon { Button("Show file") { model.reveal(i.path) }.buttonStyle(LinkButton(size: 13)) }
+                    else { Button("Open Login Items") { model.openLoginItems() }.buttonStyle(LinkButton(size: 13)) }
+                    if i.isLoginApp { Button("Open Automation settings") { model.openAutomationSettings() }.buttonStyle(LinkButton(size: 13)) }
+                    Button("Hide steps") { model.startupHelp = nil }.buttonStyle(LinkButton(size: 13))
+                }
+                .padding(.top, 2)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Ink.panel.opacity(0.6))
+        }
     }
 
     @ViewBuilder func apps(_ s: StartupScan) -> some View {
@@ -134,7 +211,7 @@ struct StartupView: View {
                     row(i, appIcon: i.path) {
                         Text(i.name).font(Typo.body(15, .medium))
                         Text(Paths.short(i.path)).font(Typo.mono(12)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
-                    } action: { Color.clear }
+                    } action: { fix(i) }
                 }
             }
         }
@@ -152,7 +229,7 @@ struct StartupView: View {
                             if !i.allowed { Tag(text: "Off in Settings", tone: .plain) }
                         }
                         Text(i.owner.map { "From \($0)" } ?? Paths.short(i.path)).font(Typo.body(13)).foregroundStyle(Ink.muted).lineLimit(1)
-                    } action: { Color.clear }
+                    } action: { fix(i) }
                 }
             }
         }
@@ -174,10 +251,7 @@ struct StartupView: View {
                     }
                     Text([i.label, i.program.map(Paths.short)].compactMap { $0 }.joined(separator: "  ·  "))
                         .font(Typo.mono(12)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
-                } action: {
-                    if i.removable { Button("Remove") { Task { await model.remove(i) } }.buttonStyle(LinkButton(negative: true)) }
-                    else { Button("Show file") { model.reveal(i.path) }.buttonStyle(LinkButton()) }
-                }
+                } action: { fix(i) }
             }
         }
     }
@@ -196,9 +270,7 @@ struct StartupView: View {
                         }
                         Text([i.label, i.program.map(Paths.short)].compactMap { $0 }.joined(separator: "  ·  "))
                             .font(Typo.mono(12)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle)
-                    } action: {
-                        Button("Show file") { model.reveal(i.path) }.buttonStyle(LinkButton())
-                    }
+                    } action: { fix(i) }
                 }
             }
         }
@@ -214,7 +286,7 @@ struct StartupView: View {
         }
     }
 
-    func row<Label: View, Action: View>(_ i: StartupItem, icon: String? = nil, appIcon: String? = nil,
+    @ViewBuilder func row<Label: View, Action: View>(_ i: StartupItem, icon: String? = nil, appIcon: String? = nil,
                                          @ViewBuilder label: () -> Label, @ViewBuilder action: () -> Action) -> some View {
         RuledRow(minHeight: 52) {
             Group {
@@ -225,9 +297,10 @@ struct StartupView: View {
             VStack(alignment: .leading, spacing: 3) { label() }
                 .frame(maxWidth: .infinity, alignment: .leading)
             status(i).frame(width: 190, alignment: .trailing)
-            action().frame(width: 84, alignment: .trailing)
+            action().frame(width: 120, alignment: .trailing)
         }
         .help(i.path)
+        if !(i.allowed && (i.missing || i.inTrash)) { steps(i) }
     }
 
     @ViewBuilder func status(_ i: StartupItem) -> some View {
