@@ -34,15 +34,16 @@ same keychain profile and the same secret names.
     stack, permissions, Spotlight, periodic maintenance) run from
     "Run in Terminal".
   - **Processes:** everything running, live (every 3 seconds while the tab
-    is on screen, every 10 behind another app, paused when the window is
-    closed or covered), grouped by who owns it, sorted by memory or CPU.
+    is on screen, every 10 behind another app; when the window is closed or
+    covered it only looks once every two minutes, with the status check),
+    grouped by who owns it, sorted by memory or CPU.
     Memory is each process's footprint (`proc_pid_rusage`, the figure
     Activity Monitor shows): what's in RAM plus what macOS compressed or
     swapped. `ps` rss counts only what's in RAM, so on a Mac deep in swap it
     hides the biggest holders. Other users' processes only give rss.
-    "Worth a look" lists what agents left behind, anything holding 1 GB or
-    more with under 15% of it in RAM (mostly compressed or swapped; part can
-    be graphics memory), what's busy,
+    "Worth a look" lists what agents left behind, up to four apps or
+    services you can quit that hold 1 GB or more with under 15% of it in RAM
+    (mostly compressed or swapped; part can be graphics memory), what's busy,
     and coding-agent sessions open for more than a day and quiet, with the
     MCP servers that run once per session.
     - **Coding agents:** each Claude Code, Codex or Gemini CLI session, where
