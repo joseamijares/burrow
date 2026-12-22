@@ -160,6 +160,27 @@ final class WorktreeBuildTests: XCTestCase {
         XCTAssertEqual(ran, 2)
     }
 
+    func testOnlyOneMoveAtATime() async throws {
+        let model = BurrowModel(), folder = tree("old").path
+        model.dev = try await scan()
+        model.devSelected = Set(model.dev!.buildFolders.filter { $0.worktree == folder }.map(\.path))
+        let (gate, open) = AsyncStream.makeStream(of: Void.self), asked = Counter()
+        model.workingFolders = { if await asked.next() == 1 { for await _ in gate { break } }; return [("/", "Burrow")] }
+        let first = Task { await model.trashDev() }
+        try await answer(model)
+        while await asked.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        let second = Task { await model.trashDev() }
+        try await answer(model)
+        await second.value
+        XCTAssertTrue(model.toast?.contains("still being moved") ?? false, model.toast ?? "")
+        XCTAssertTrue(model.devMoving, "the first move still has it")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder + "/node_modules"))
+        open.yield()
+        await first.value
+        XCTAssertFalse(model.devMoving)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/node_modules"))
+    }
+
     actor Counter { var count = 0; func next() -> Int { count += 1; return count } }
 
     func testRefusesWhatGitTracksNowOrCannotCheck() async throws {

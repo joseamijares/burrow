@@ -790,11 +790,17 @@ public final class BurrowModel {
             devSelected.formUnion(now.subtracting(offered))
             offered.formUnion(now)
         }
+        // Login items can remove a launch agent while the scan runs, so one that is gone isn't listed.
+        func parse(_ text: String) -> DevScan {
+            var d = DevScan.parse(text)
+            d.launchAgents.removeAll { !FileManager.default.fileExists(atPath: $0.file) }
+            return d
+        }
         for await l in lines {
             text += l + "\n"
             guard -shown.timeIntervalSinceNow > 0.4 else { continue }
             shown = Date()
-            let d = DevScan.parse(text)
+            let d = parse(text)
             devProgress = Self.progress(d)
             guard first else { continue }
             devPartial = true
@@ -803,9 +809,7 @@ public final class BurrowModel {
         }
         let end = await finished
         guard end.ok || first else { show("The developer scan stopped early, so the last list stays."); return }
-        var d = DevScan.parse(end.text)
-        // Login items can remove one while the scan runs.
-        d.launchAgents.removeAll { !FileManager.default.fileExists(atPath: $0.file) }
+        let d = parse(end.text)
         dev = d
         devPartial = !end.ok
         if first { offer(d) } else { devSelected = d.suggestedBuilds }
@@ -813,10 +817,11 @@ public final class BurrowModel {
         if !end.ok { show("The developer scan stopped early. Some folders may be missing.") }
     }
 
-    /// After the answer, before anything moves: false when a scan started while the question was open.
+    /// After the answer, before anything moves: false when a scan or another move is running.
     /// Until `endMove`, a new scan waits, so it can't list what is being moved.
     private func beginMove() -> Bool {
         guard !devBusy else { show("A developer scan started while the question was open. Nothing was moved; try again when it's done."); return false }
+        guard !devMoving else { show("Something else is still being moved. Nothing more was moved; try again when it's done."); return false }
         devMoving = true
         return true
     }
@@ -874,7 +879,9 @@ public final class BurrowModel {
                                           confirm: "Prune", destructive: false)) else { return }
             guard beginMove() else { return }
             defer { endMove() }
+            busy = "Pruning…"
             let r = await ActionRunner.run(ok)
+            busy = nil
             if r.ok { dev?.worktrees.removeAll { $0.path == w.path }; ActionRunner.record("worktree", freed: 0, note: "pruned " + (w.path as NSString).lastPathComponent) }
             show(r.ok ? "Pruned." : r.tail)
         } else {

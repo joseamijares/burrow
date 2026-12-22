@@ -97,6 +97,58 @@ final class TrashTests: XCTestCase {
         XCTAssertEqual(try names(), ["old folder"])
     }
 
+    func testKeepsAnEditWhoseDateWasPutBack() async throws {
+        let m = BurrowModel(), file = bin.appendingPathComponent("it's \"odd\" $(x).txt")
+        async let done: Void = m.emptyTrash()
+        try await answer(m, true) {
+            var s = stat()
+            XCTAssertEqual(lstat(file.path, &s), 0)
+            let h = try FileHandle(forWritingTo: file)
+            try h.write(contentsOf: Data("an edit".utf8)); try h.close()
+            var times = [s.st_atimespec, s.st_mtimespec]
+            XCTAssertEqual(utimensat(AT_FDCWD, file.path, &times, 0), 0)
+        }
+        await done
+        XCTAssertEqual(try names(), [file.lastPathComponent])
+    }
+
+    /// pnpm's node_modules share their files, so deleting one folder changes files in the next.
+    func testEmptiesFoldersThatShareFiles() async throws {
+        for n in ["one", "two", "three"] {
+            try fm.createDirectory(at: bin.appendingPathComponent(n), withIntermediateDirectories: true)
+            if n == "one" { try Data(count: 50_000).write(to: bin.appendingPathComponent("one/a")) }
+            else { try fm.linkItem(at: bin.appendingPathComponent("one/a"), to: bin.appendingPathComponent("\(n)/a")) }
+        }
+        let m = BurrowModel()
+        async let done: Void = m.emptyTrash()
+        try await answer(m, true)
+        await done
+        XCTAssertEqual(try names(), [], m.toast ?? "")
+    }
+
+    func testAFolderThatGrewInsideIsMeasuredAgain() async throws {
+        let first = await Trash.contents()
+        var known = try XCTUnwrap(first)
+        let big = bin.appendingPathComponent("old folder/inside/big"), was = known[0].size
+        let h = try FileHandle(forWritingTo: big)
+        try h.seekToEnd(); try h.write(contentsOf: Data(count: 4_000_000)); try h.close()
+        let soon = await Trash.contents(known: known)
+        XCTAssertEqual(soon?.first?.size, was, "still good for a few minutes")
+        for i in known.indices { known[i].read = Date(timeIntervalSinceNow: -Trash.folderSizeLasts - 1) }
+        let later = await Trash.contents(known: known)
+        XCTAssertGreaterThan(later?.first?.size ?? 0, was + 3_900_000)
+    }
+
+    func testALaunchAgentRemovedDuringAScanIsNotListed() async throws {
+        let m = BurrowModel(), gone = dir.appendingPathComponent("gone.plist").path, here = dir.appendingPathComponent("here.plist").path
+        for p in [gone, here] { try Data().write(to: URL(fileURLWithPath: p)) }
+        let text = [here, gone].map { "L\t\($0)\tlabel\t/bin/ls\t1\t" }.joined(separator: "\n")
+        XCTAssertEqual(DevScan.parse(text).launchAgents.count, 2)
+        m.readDev = { _ in try? FileManager.default.removeItem(atPath: gone); return (text, true) }
+        await m.scanDev()
+        XCTAssertEqual(m.dev?.launchAgents.map(\.file), [here])
+    }
+
     func testWhatCantBeReadIsLeftOutAndMeasuredAgain() async throws {
         let m = BurrowModel(), inside = bin.appendingPathComponent("old folder/inside")
         try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: inside.path)

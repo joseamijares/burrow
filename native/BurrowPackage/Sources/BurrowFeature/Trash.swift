@@ -9,12 +9,17 @@ public struct TrashItem: Hashable, Sendable, Identifiable {
     var identity: String? = nil
     /// `Trash.Reading.marker`; nil when Burrow couldn't read all of it, so the size isn't known either.
     var marker: UInt64? = nil
+    var read = Date.distantPast
     public var id: String { path }
 }
 
 public enum Trash {
     /// Below this it isn't worth mentioning.
     static let worthSaying: Double = 50 * 1024 * 1024
+
+    /// A folder's own date doesn't show that something deeper inside grew, so its size is only
+    /// good for this long. Reading a big one takes seconds, too much for every return to Burrow.
+    static let folderSizeLasts: TimeInterval = 5 * 60
 
     /// Everything directly in the Trash, largest first; nil when macOS won't let Burrow look
     /// (no Full Disk Access). Things already measured and unchanged keep their size.
@@ -26,7 +31,8 @@ public enum Trash {
         for n in names where n != ".DS_Store" {
             let p = folder + "/" + n
             let now = TrashItem(path: p, size: 0, modified: ActionRunner.modified(p), identity: identity(p))
-            if let k = old[p], k.marker != nil, k.modified == now.modified, k.identity == now.identity { out.append(k) } else { new.append(now) }
+            if let k = old[p], k.marker != nil, k.modified == now.modified, k.identity == now.identity,
+               !isFolder(p) || -k.read.timeIntervalSinceNow < folderSizeLasts { out.append(k) } else { new.append(now) }
         }
         // Four at a time.
         await withTaskGroup(of: [TrashItem].self) { g in
@@ -35,7 +41,7 @@ public enum Trash {
                 if !mine.isEmpty { g.addTask { mine.map { i in
                     guard let r = read(i.path) else { return i }
                     var i = i
-                    i.size = r.size; i.marker = r.marker
+                    i.size = r.size; i.marker = r.marker; i.read = Date()
                     return i
                 } } }
             }
@@ -48,16 +54,22 @@ public enum Trash {
         var size: Double
         /// Changes when anything in it is added, removed, replaced or edited.
         var marker: UInt64
+        /// Files in it that also have a name elsewhere (or a second one in here).
+        var linked: Set<UInt64> = []
     }
 
     /// Reads one item and everything in it, without following links; nil when part of it can't be read.
-    static func read(_ path: String) -> Reading? {
+    ///
+    /// The marker holds each file's change time too, which shows an edit even when its date was put
+    /// back. Not for a file with several names (pnpm's node_modules share theirs): deleting one name
+    /// changes that time for the others. `unlinked` is the ones Burrow just deleted a name of.
+    static func read(_ path: String, unlinked: Set<UInt64> = []) -> Reading? {
         guard let start = strdup(path) else { return nil }
         defer { free(start) }
         var paths: [UnsafeMutablePointer<CChar>?] = [start, nil]
         guard let fts = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR, nil) else { return nil }
         defer { fts_close(fts) }
-        var out = Reading(size: 0, marker: 0), linked: Set<UInt64> = []
+        var out = Reading(size: 0, marker: 0)
         while true {
             errno = 0
             guard let e = fts_read(fts) else { return errno == 0 && out.marker != 0 ? out : nil }
@@ -68,12 +80,14 @@ public enum Trash {
             }
             guard let s = e.pointee.fts_statp?.pointee else { return nil }
             // A file with several names in here takes its space once.
-            if s.st_nlink < 2 || s.st_mode & S_IFMT == S_IFDIR || linked.insert(UInt64(s.st_ino)).inserted { out.size += Double(s.st_blocks) * 512 }
+            let inode = UInt64(s.st_ino), shared = s.st_mode & S_IFMT != S_IFDIR && (s.st_nlink > 1 || unlinked.contains(inode))
+            if !shared || out.linked.insert(inode).inserted { out.size += Double(s.st_blocks) * 512 }
             var h: UInt64 = 0xcbf2_9ce4_8422_2325   // FNV-1a; added up, so the order doesn't matter
             func mix(_ b: UInt8) { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
             var c = UnsafePointer(e.pointee.fts_path!)
             while c.pointee != 0 { mix(UInt8(bitPattern: c.pointee)); c += 1 }
-            for v in [Int64(s.st_dev), Int64(bitPattern: UInt64(s.st_ino)), Int64(s.st_size), Int64(s.st_mtimespec.tv_sec), Int64(s.st_mtimespec.tv_nsec)] {
+            for v in [Int64(s.st_dev), Int64(bitPattern: inode), Int64(s.st_size), Int64(s.st_mtimespec.tv_sec), Int64(s.st_mtimespec.tv_nsec),
+                      shared ? 0 : Int64(s.st_ctimespec.tv_sec), shared ? 0 : Int64(s.st_ctimespec.tv_nsec)] {
                 withUnsafeBytes(of: v) { $0.forEach(mix) }
             }
             out.marker = out.marker &+ h
@@ -85,11 +99,16 @@ public enum Trash {
         return lstat(path, &s) == 0 ? "\(s.st_dev):\(s.st_ino)" : nil
     }
 
+    static func isFolder(_ path: String) -> Bool {
+        var s = stat()
+        return lstat(path, &s) == 0 && s.st_mode & S_IFMT == S_IFDIR
+    }
+
     /// The Trash has to be a real folder: through a link, emptying it would delete what the link points to.
     static func rootRefusal() -> String? {
         var s = stat()
         guard lstat(Paths.trash.path, &s) == 0 else { return "the Trash can't be read" }
-        return s.st_mode & S_IFMT == S_IFDIR ? nil : "the Trash folder is a link to somewhere else"
+        return isFolder(Paths.trash.path) ? nil : "the Trash folder is a link to somewhere else"
     }
 
     /// Only something directly in your own Trash may be deleted for good.
@@ -105,14 +124,15 @@ extension ActionRunner {
     static func emptyTrash(_ approved: Approved) async -> ActionOutcome {
         let plan = approved.plan, log = logFile(plan.kind), fm = FileManager.default
         writeLog(plan, outcome: nil, file: log)
-        var out = ActionOutcome()
+        var out = ActionOutcome(), unlinked: Set<UInt64> = []
         for item in plan.paths {
             if let why = Trash.refusal(item.path) { out.skipped.append((item.path, why)); continue }
             guard Trash.identity(item.path) != nil else { out.skipped.append((item.path, "already gone")); continue }
             if modified(item.path) != item.modified { out.skipped.append((item.path, "changed since the preview")); continue }
             // Last, right before it goes: a folder's own date doesn't show an edit deeper inside.
-            guard let then = item.marker, let now = Trash.read(item.path) else { out.skipped.append((item.path, "Burrow couldn't read all of it")); continue }
+            guard let then = item.marker, let now = Trash.read(item.path, unlinked: unlinked) else { out.skipped.append((item.path, "Burrow couldn't read all of it")); continue }
             guard now.marker == then else { out.skipped.append((item.path, "changed since the preview")); continue }
+            unlinked.formUnion(now.linked)
             do {
                 try fm.removeItem(atPath: item.path)   // a symlink goes as the link itself
                 out.moved.append(item.path)
