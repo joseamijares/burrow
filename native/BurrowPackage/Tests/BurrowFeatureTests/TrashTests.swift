@@ -98,18 +98,30 @@ final class TrashTests: XCTestCase {
     }
 
     func testKeepsAnEditWhoseDateWasPutBack() async throws {
-        let m = BurrowModel(), file = bin.appendingPathComponent("it's \"odd\" $(x).txt")
+        let m = BurrowModel(), top = "it's \"odd\" $(x).txt"
         async let done: Void = m.emptyTrash()
         try await answer(m, true) {
-            var s = stat()
-            XCTAssertEqual(lstat(file.path, &s), 0)
-            let h = try FileHandle(forWritingTo: file)
-            try h.write(contentsOf: Data("an edit".utf8)); try h.close()
-            var times = [s.st_atimespec, s.st_mtimespec]
-            XCTAssertEqual(utimensat(AT_FDCWD, file.path, &times, 0), 0)
+            for file in [top, "old folder/inside/big"].map({ self.bin.appendingPathComponent($0) }) {
+                var s = stat()
+                XCTAssertEqual(lstat(file.path, &s), 0)
+                let h = try FileHandle(forWritingTo: file)
+                try h.write(contentsOf: Data("an edit".utf8)); try h.close()
+                var times = [s.st_atimespec, s.st_mtimespec]
+                XCTAssertEqual(utimensat(AT_FDCWD, file.path, &times, 0), 0)
+            }
         }
         await done
-        XCTAssertEqual(try names(), [file.lastPathComponent])
+        XCTAssertEqual(try names(), [top, "old folder"])
+    }
+
+    /// Like Finder: you put it in the Trash, and nothing in it changed.
+    func testDeletesAFileThatCantBeOpened() async throws {
+        let m = BurrowModel()
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: bin.appendingPathComponent("old folder/inside/big").path)
+        async let done: Void = m.emptyTrash()
+        try await answer(m, true)
+        await done
+        XCTAssertEqual(try names(), [])
     }
 
     /// pnpm's node_modules share their files, so deleting one folder changes files in the next.
@@ -155,6 +167,10 @@ final class TrashTests: XCTestCase {
         defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: inside.path) }
         await m.refreshTrash()
         XCTAssertNil(try XCTUnwrap(m.trash?.first { $0.path.hasSuffix("/old folder") }).marker)
+        XCTAssertLessThan(m.trashBytes, Trash.worthSaying)
+        XCTAssertTrue(m.trashNotice?.contains("1 item Burrow couldn't look through") ?? false, "it may be big")
+        m.trash?.append(TrashItem(path: "/x", size: Trash.worthSaying, marker: 1))
+        XCTAssertTrue(m.trashNotice?.hasPrefix("At least ") ?? false)
         async let done: Void = m.emptyTrash()
         try await answer(m, true) {
             XCTAssertEqual(m.pendingPlan?.paths.count, 2)
@@ -165,6 +181,7 @@ final class TrashTests: XCTestCase {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: inside.path)
         await m.refreshTrash()
         XCTAssertGreaterThan(m.trashBytes, 2_900_000, "an unknown size isn't kept as zero")
+        XCTAssertNil(m.trashNotice, "all known, and too little to matter")
     }
 
     func testMeasuresLikeDu() async throws {

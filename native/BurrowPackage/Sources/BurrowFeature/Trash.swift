@@ -58,7 +58,8 @@ public enum Trash {
         var linked: Set<UInt64> = []
     }
 
-    /// Reads one item and everything in it, without following links; nil when part of it can't be read.
+    /// Looks through one item and everything in it, without following links; nil when a folder in it
+    /// can't be listed. Names, sizes and dates only, so a file that can't be opened still counts.
     ///
     /// The marker holds each file's change time too, which shows an edit even when its date was put
     /// back. Not for a file with several names (pnpm's node_modules share theirs): deleting one name
@@ -151,6 +152,14 @@ extension ActionRunner {
 extension BurrowModel {
     public var trashBytes: Double { (trash ?? []).reduce(0) { $0 + $1.size } }
 
+    /// What the banner says; nil while the Trash holds too little to matter. Something Burrow
+    /// couldn't look through may be big, so it is always mentioned.
+    var trashNotice: String? {
+        let unknown = (trash ?? []).count { $0.marker == nil }, enough = trashBytes >= Trash.worthSaying
+        if enough { return "\(unknown > 0 ? "At least " : "")\(Fmt.bytes(trashBytes)) is in the Trash. That space isn't free until you empty it." }
+        return unknown > 0 ? "The Trash holds \(Fmt.plural(unknown, "item")) Burrow couldn't look through, so how much space it takes is unknown." : nil
+    }
+
     /// Looks again after something moved, and when you come back to Burrow.
     public func refreshTrash() async {
         trashLook += 1
@@ -206,8 +215,8 @@ extension BurrowModel {
 struct TrashBanner: View {
     var model: BurrowModel
     var body: some View {
-        if model.trashBytes >= Trash.worthSaying {
-            Banner(text: "\(model.trash?.contains { $0.marker == nil } == true ? "At least " : "")\(Fmt.bytes(model.trashBytes)) is in the Trash. That space isn't free until you empty it.", info: true) {
+        if let text = model.trashNotice {
+            Banner(text: text, info: true) {
                 Button("Open Trash") { NSWorkspace.shared.open(Paths.trash) }.buttonStyle(LinkButton(size: 13))
                 Button("Empty Trash…") { Task { await model.emptyTrash() } }.buttonStyle(LinkButton(size: 13)).disabled(model.busy != nil)
             }
