@@ -6,6 +6,7 @@ struct OverviewView: View {
     var body: some View {
         Page {
             AccessBanner(model: model)
+            TrashBanner(model: model)
             if model.sweepPending {
                 Banner(text: "Your monthly project sweep is ready. Review idle build folders and old worktrees.", info: true) {
                     Button("Review now") { model.openSweep() }.buttonStyle(LinkButton(size: 13))
@@ -196,7 +197,7 @@ struct CleanView: View {
     var body: some View {
         if let scan = model.scan {
             Page {
-                PageHead(title: "\(Fmt.bytes(scan.total)) found",
+                PageHead(title: "\(Fmt.bytes(model.reclaimSafe)) to clean",
                          lede: "Mole's dry run from \(Fmt.ago(scan.at.timeIntervalSince1970)). Nothing has been deleted. Untick anything you want to keep, or open a folder to keep part of it. System caches that need an admin password are not included.") { EmptyView() }
                 VStack(spacing: 0) {
                     Rectangle().fill(Ink.ink).frame(height: 1)

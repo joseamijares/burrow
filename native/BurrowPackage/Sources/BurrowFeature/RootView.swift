@@ -63,6 +63,7 @@ public struct RootView: View {
             let was = model.hasDiskAccess
             model.hasDiskAccess = DiskAccess.granted
             if !was && model.hasDiskAccess { model.recheckAccess() }
+            if model.phase == .ready { Task { await model.refreshTrash() } }   // you may have emptied it in Finder
         }
     }
 
@@ -268,7 +269,7 @@ struct Sidebar: View {
     @ViewBuilder func badge(_ t: Tab) -> some View {
         switch t {
         case .clean:
-            if let s = model.scan, s.total > 0 { figure(Fmt.bytes(s.total), strong: true) }
+            if model.reclaimSafe > 0 { figure(Fmt.bytes(model.reclaimSafe), strong: true) }
         case .files:
             if model.old != nil, model.oldTotal > 0 { figure(Fmt.bytes(model.oldTotal)) }
         case .developer:

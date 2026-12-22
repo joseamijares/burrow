@@ -6,8 +6,8 @@
 PRODUCT_NAME = Burrow
 PRODUCT_DISPLAY_NAME = Burrow
 PRODUCT_BUNDLE_IDENTIFIER = com.jamak.burrow
-MARKETING_VERSION = 0.2.2
-CURRENT_PROJECT_VERSION = 4
+MARKETING_VERSION = 0.3.0
+CURRENT_PROJECT_VERSION = 5
 
 // ==========================================
 // Platform Configuration

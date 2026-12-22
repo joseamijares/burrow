@@ -40,14 +40,21 @@ extension BurrowModel {
         m.oldSelected = [H + "/Downloads/Xcode_26.xip"]
         var dev = DevScan()
         dev.worktrees = [Worktree(repo: H + "/Documents/app", path: H + "/Documents/app/.claude/worktrees/quiz-timer", branch: "quiz-timer",
-                                  last: now - 74 * 86400, dirty: 0, merged: true, kb: 1.6 * 1024 * 1024, missing: false)]
-        dev.buildFolders = [BuildFolder(path: H + "/Documents/site/node_modules", last: now - 60 * 86400, kb: 820 * 1024)]
+                                  last: now - 74 * 86400, dirty: 0, merged: true, kb: 1.6 * 1024 * 1024, missing: false),
+                         Worktree(repo: H + "/Documents/site", path: H + "/Documents/site/.claude/worktrees/new-pricing", branch: "new-pricing",
+                                  last: now - 21 * 86400, dirty: 4, merged: false, kb: 1.9 * 1024 * 1024, missing: false),
+                         Worktree(repo: H + "/Documents/site", path: H + "/Documents/site/.claude/worktrees/checkout-fix", branch: "checkout-fix",
+                                  last: now - 3600, dirty: 2, merged: false, kb: 1.3 * 1024 * 1024, missing: false, busy: "node")]
+        dev.buildFolders = [BuildFolder(path: H + "/Documents/site/node_modules", last: now - 60 * 86400, kb: 820 * 1024),
+                            BuildFolder(path: H + "/Documents/site/.claude/worktrees/new-pricing/node_modules", last: now - 21 * 86400, kb: 1.1 * 1024 * 1024, worktree: H + "/Documents/site/.claude/worktrees/new-pricing"),
+                            BuildFolder(path: H + "/Documents/site/.claude/worktrees/new-pricing/.next", last: now - 21 * 86400, kb: 640 * 1024, worktree: H + "/Documents/site/.claude/worktrees/new-pricing"),
+                            BuildFolder(path: H + "/Documents/site/.claude/worktrees/checkout-fix/node_modules", last: now - 3600, kb: 1.1 * 1024 * 1024, worktree: H + "/Documents/site/.claude/worktrees/checkout-fix")]
         dev.agentDirs = [AgentDir(name: ".codex", kb: 9.2 * 1024 * 1024), AgentDir(name: ".claude", kb: 4.9 * 1024 * 1024)]
         dev.oldSessions = [OldSessions(name: ".claude", dir: H + "/.claude/projects", count: 214, bytes: 380 * MB)]
         dev.launchAgents = [LaunchAgent(file: H + "/Library/LaunchAgents/com.example.helper.plist", label: "com.example.helper",
                                         program: "/Applications/Example.app/Contents/helper", exists: false, pid: "-")]
         m.dev = dev
-        m.devSelected = Set(dev.buildFolders.map(\.path))
+        m.devSelected = dev.suggestedBuilds
         m.apps = [
             InstalledApp(name: "Zoom", bundle: "us.zoom.xos", source: "App", uninstallName: "Zoom", path: "/Applications/zoom.us.app", size: 612 * MB, lastUsed: now - 210 * 86400),
             InstalledApp(name: "Unity Hub", bundle: "com.unity3d.unityhub", source: "App", uninstallName: "Unity Hub", path: "/Applications/Unity Hub.app", size: 480 * MB, lastUsed: now - 140 * 86400),
@@ -102,6 +109,7 @@ extension BurrowModel {
           ○ Launch Agents all healthy
         @@burrow launch_agents_cleanup unchanged
         """, at: Date(timeIntervalSince1970: now - 600))
+        m.trash = [TrashItem(path: H + "/.Trash/node_modules", size: 1.7 * GB, marker: 1), TrashItem(path: H + "/.Trash/Install Xcode.xip", size: 3.4 * GB, marker: 1)]
         m.routinesOn = ["weekly-clean": true]
         m.when = [:]
         m.history = [

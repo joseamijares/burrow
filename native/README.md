@@ -80,7 +80,8 @@ same keychain profile and the same secret names.
   - **Tools:** Homebrew, npm, pipx, uv, cargo and nvm installs.
   - **Old files:** installers, and large files you haven't opened.
   - **Developer:** worktrees, build folders, coding-agent folders and launch
-    agents.
+    agents. The first scan fills the page as it goes; nothing can be moved
+    until it's done.
   - **Monitor:** memory, processes, network and battery. Its list, Overview's
     and the menu bar's come from the same snapshot as Processes.
   - **Schedule:** routines, and History.
@@ -114,7 +115,21 @@ same keychain profile and the same secret names.
   - Tools are also removed for good, because their own uninstaller (`brew`,
     `npm`, …) does the removing. The preview says so.
   - A worktree is moved to the Trash and then `git worktree prune` runs, and
-    only if nothing in it is uncommitted at that moment.
+    only if nothing in it is uncommitted at that moment. One a program is
+    working in stays.
+  - Build folders inside a worktree can go on their own; the code, the branch
+    and uncommitted changes stay. Right before each one moves, Burrow checks
+    that git ignores it, that git tracks nothing in it, and that no program is
+    working in the worktree (its current folder, from `lsof`). They start
+    ticked only when the worktree has been untouched for 14 days.
+  - Space in the Trash isn't free yet. Overview, Old files and Developer say
+    how much it holds, with a button to empty it (`Trash.swift`). The preview
+    lists everything in it, including what you put there yourself. Burrow then
+    deletes exactly that list for good: anything that arrived or changed since
+    stays, and only things directly in your own `~/.Trash` can go. Right before
+    each one goes Burrow looks through all of it again (names, sizes and dates,
+    not contents), so an edit deep inside a folder or another file with the same
+    name keeps it.
 - **Never touched** (`Safety.swift`, tested):
   - iCloud Drive (`~/Library/Mobile Documents`), `~/Library/CloudStorage`,
     and anything macOS reports as synced with iCloud.

@@ -340,6 +340,14 @@ final class SnapshotTests: XCTestCase {
         model.startupHelp = model.startup?.items.first { $0.name == "Keeper Browser Helper" }?.id
         render(RootView(model: model), size: CGSize(width: 1280, height: 1900), appearance: .aqua, to: "\(dir)/burrow-startup-steps.png")
         model.startupHelp = nil
+        model.tab = .developer
+        model.devBusy = true
+        model.devProgress = "Measured 2 of 3 worktrees…"
+        render(RootView(model: model), size: CGSize(width: 1280, height: 1700), appearance: .aqua, to: "\(dir)/burrow-developer-scanning.png")
+        model.devBusy = false
+        let trash = Plan(kind: "empty-trash", title: "Empty the Trash?", body: BurrowModel.emptyBody(2),
+                         paths: model.trash!.map { PlannedPath(path: $0.path, size: $0.size) }, confirm: "Empty Trash · 5.1 GB")
+        render(ConfirmSheet(plan: trash, model: model), size: CGSize(width: 520, height: 300), appearance: .aqua, to: "\(dir)/burrow-empty-trash.png")
         model.tab = .optimize
         render(RootView(model: model, updates: Updates(preview: "27.2", available: "27.3")), size: CGSize(width: 1060, height: 640), appearance: .aqua, to: "\(dir)/burrow-optimize-narrow.png")
         model.moleLatest = "1.75.0"

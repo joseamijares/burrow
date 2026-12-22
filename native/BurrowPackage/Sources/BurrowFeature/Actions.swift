@@ -20,11 +20,15 @@ public struct HistoryEntry: Codable, Hashable, Sendable, Identifiable {
         "network-check": "Network check", "trash-old": "Old files to Trash", "trash-dev": "Build folders to Trash", "worktree": "Worktree to Trash",
         "launch-agent": "Launch agent removed", "login-item": "Login item removed", "uninstall": "App uninstalled", "tool-uninstall": "Tool uninstalled",
         "trim": "Old agent transcripts to Trash", "flush-dns": "DNS cache flushed", "optimize": "Optimize",
+        "empty-trash": "Trash emptied",
     ]
     public var label: String { Self.labels[kind] ?? kind }
 }
 
 public enum History {
+    /// Emptying the Trash isn't added: most of it was counted when it moved there.
+    static func total(_ entries: [HistoryEntry]) -> Double { entries.filter { $0.kind != "empty-trash" }.reduce(0) { $0 + $1.freed } }
+
     public static func load() -> [HistoryEntry] {
         guard let text = try? String(contentsOf: Paths.history, encoding: .utf8) else { return [] }
         let dec = JSONDecoder()
@@ -60,9 +64,16 @@ public struct PlannedPath: Codable, Hashable, Sendable {
     public var path: String
     public var size: Double
     public var modified: Double?   // seconds since 1970 when previewed; nil = don't compare
+    var marker: UInt64?            // everything in it when previewed (Trash.read); only emptying the Trash uses it
+    var linkedChange: Int64 = 0    // Trash.Reading.linkedChange when previewed
 
     public init(path: String, size: Double, modified: Double? = nil) {
         self.path = path; self.size = size; self.modified = modified
+    }
+
+    init(path: String, size: Double, modified: Double?, marker: UInt64?, linkedChange: Int64) {
+        self.init(path: path, size: size, modified: modified)
+        self.marker = marker; self.linkedChange = linkedChange
     }
 
     public static func now(_ path: String, size: Double) -> PlannedPath {
@@ -109,7 +120,7 @@ public struct ActionOutcome: Sendable {
         if freed > 0 { s += " (\(Fmt.bytes(freed)))" }
         if !skipped.isEmpty { s += ", skipped \(skipped.count)" }
         if !failed.isEmpty { s += ", \(failed.count) could not be moved" }
-        return s + "."
+        return s + "." + (freed > 0 ? " Empty the Trash to free the space." : "")
     }
 }
 
@@ -159,8 +170,10 @@ public enum ActionRunner {
 
     /// Moves each approved path to the Trash. Before each one it checks the
     /// never-touch rules again and that the file hasn't changed since the preview.
+    /// `check` can refuse a path too, with the reason.
     @discardableResult
-    public static func trash(_ approved: Approved, history note: String? = nil, before: (@Sendable () async -> Void)? = nil) async -> ActionOutcome {
+    public static func trash(_ approved: Approved, history note: String? = nil, before: (@Sendable () async -> Void)? = nil,
+                             check: (@Sendable (String) async -> String?)? = nil) async -> ActionOutcome {
         let plan = approved.plan
         let log = logFile(plan.kind)
         writeLog(plan, outcome: nil, file: log)
@@ -178,6 +191,7 @@ public enum ActionRunner {
             if let env = await envFile(in: item.path) {
                 out.skipped.append((item.path, "holds a .env file (\(Paths.short(env))); Burrow never moves those")); continue
             }
+            if let why = await check?(item.path) { out.skipped.append((item.path, why)); continue }
             do {
                 try mover(URL(fileURLWithPath: item.path))
                 out.moved.append(item.path)

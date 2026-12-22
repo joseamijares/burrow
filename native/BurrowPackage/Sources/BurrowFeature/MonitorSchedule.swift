@@ -153,8 +153,8 @@ struct ScheduleView: View {
                 ForEach(Routine.all) { r in routine(r) }
             }
             VStack(alignment: .leading, spacing: 0) {
-                let total = model.history.reduce(0) { $0 + $1.freed }
-                SectionHead("History", total > 0 ? "\(Fmt.bytes(total)) freed so far" : "")
+                let total = History.total(model.history)
+                SectionHead("History", total > 0 ? "\(Fmt.bytes(total)) deleted or moved to the Trash" : "")
                 if model.history.isEmpty { Empty(text: "Nothing yet. Cleans, alerts and checks show up here.") }
                 ForEach(model.history.prefix(40)) { h in
                     RuledRow {
