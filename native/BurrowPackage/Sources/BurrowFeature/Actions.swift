@@ -159,8 +159,10 @@ public enum ActionRunner {
 
     /// Moves each approved path to the Trash. Before each one it checks the
     /// never-touch rules again and that the file hasn't changed since the preview.
+    /// `check` can refuse a path too, with the reason.
     @discardableResult
-    public static func trash(_ approved: Approved, history note: String? = nil, before: (@Sendable () async -> Void)? = nil) async -> ActionOutcome {
+    public static func trash(_ approved: Approved, history note: String? = nil, before: (@Sendable () async -> Void)? = nil,
+                             check: (@Sendable (String) async -> String?)? = nil) async -> ActionOutcome {
         let plan = approved.plan
         let log = logFile(plan.kind)
         writeLog(plan, outcome: nil, file: log)
@@ -178,6 +180,7 @@ public enum ActionRunner {
             if let env = await envFile(in: item.path) {
                 out.skipped.append((item.path, "holds a .env file (\(Paths.short(env))); Burrow never moves those")); continue
             }
+            if let why = await check?(item.path) { out.skipped.append((item.path, why)); continue }
             do {
                 try mover(URL(fileURLWithPath: item.path))
                 out.moved.append(item.path)

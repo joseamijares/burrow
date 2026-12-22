@@ -24,7 +24,7 @@ Every page sits in the sidebar, grouped by what you're after.
 | **Free up space** | |
 | Clean | Mole's safe caches, logs and browser data. Untick anything to keep it |
 | Old files | Installers and large files you haven't opened in months |
-| Developer | Old git worktrees, build folders and coding-agent folders |
+| Developer | Old git worktrees, build folders (inside worktrees too, without touching your work) and coding-agent folders |
 | Apps | Every app, with its size and when you last opened it. Uninstall lists every leftover first |
 | **Speed up** | |
 | Processes | Everything running, live, grouped by who owns it: coding-agent sessions (Claude Code, Codex, Gemini CLI) with their MCP servers, processes they left behind, apps, background commands and macOS. Stop asks first |

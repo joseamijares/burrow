@@ -183,7 +183,7 @@ public final class BurrowModel {
         startup = s.startup
         if let scan { excluded = defaultExclusions(scan) }
         oldSelected = Set(oldDefaults)
-        devSelected = Set((dev?.buildFolders ?? []).filter { $0.idle >= 14 }.map(\.path))
+        devSelected = dev?.suggestedBuilds ?? []
     }
 
     /// Times set in the Claude-app prototype (its state.json), so its schedules carry over.
@@ -282,7 +282,7 @@ public final class BurrowModel {
     }
 
     public var oldTotal: Double { (old ?? []).reduce(0) { $0 + $1.size } }
-    public var devTotal: Double { (dev?.idleBuildBytes ?? 0) + (dev?.staleWorktrees ?? []).reduce(0) { $0 + $1.bytes } }
+    public var devTotal: Double { dev?.leftoverBytes ?? 0 }
     public var reclaimSafe: Double { scan?.total ?? 0 }
     public var reclaimReview: Double { oldTotal + devTotal }
     public var reclaimAll: Double { reclaimSafe + reclaimReview }
@@ -755,7 +755,7 @@ public final class BurrowModel {
         devBusy = true
         let d = await Scanners.dev()
         dev = d
-        devSelected = Set(d.buildFolders.filter { $0.idle >= 14 }.map(\.path))
+        devSelected = d.suggestedBuilds
         save()
         devBusy = false
     }
@@ -765,17 +765,29 @@ public final class BurrowModel {
         var items = dev.buildFolders.filter { devSelected.contains($0.path) }
         if let dd = dev.derivedData, devSelected.contains(dd.path) { items.append(dd) }
         guard !items.isEmpty, let ok = await ask(Plan(kind: "trash-dev", title: "Move \(Fmt.plural(items.count, "build folder")) to the Trash?",
-                                                      body: "Projects rebuild these on the next install or build (npm install, cargo build, Xcode).",
-                                                      paths: items.map { PlannedPath(path: $0.path, size: $0.bytes) }, confirm: "Move to Trash")) else { return }
+                                                      body: Self.devBody(worktrees: Set(items.compactMap(\.worktree)).count),
+                                                      paths: items.map { $0.worktree == nil ? PlannedPath(path: $0.path, size: $0.bytes) : .now($0.path, size: $0.bytes) },
+                                                      confirm: "Move to Trash")) else { return }
         busy = "Moving to Trash…"
-        let out = await ActionRunner.trash(ok)
+        let inside = Dictionary(items.compactMap { b in b.worktree.map { (b.path, $0) } }, uniquingKeysWith: { a, _ in a })
+        let working = inside.isEmpty ? nil : await Scanners.workingFolders()
+        let out = await ActionRunner.trash(ok, check: { path in
+            guard let w = inside[path] else { return nil }
+            return await Scanners.worktreeBuildRefusal(path, in: w, working: working)
+        })
         busy = nil
-        self.dev?.buildFolders.removeAll { out.moved.contains($0.path) }
-        if let dd = dev.derivedData, out.moved.contains(dd.path) { self.dev?.derivedData = nil }
+        self.dev?.forget(out.moved)
         devSelected.subtract(out.moved)
         history = History.load()
         save()
-        show(out.summary)
+        let kept = out.skipped.first.map { s in " \(((inside[s.path] ?? s.path) as NSString).lastPathComponent): \(s.why)." }
+        show(out.summary + (kept ?? ""))
+    }
+
+    static func devBody(worktrees n: Int) -> String {
+        "Projects rebuild these on the next install or build (npm install, cargo build, Xcode)."
+            + (n == 0 ? "" : " In \(Fmt.plural(n, "worktree")), only these folders go: the code, the branch and uncommitted changes stay.")
+            + " The space is free once you empty the Trash."
     }
 
     /// A worktree with nothing uncommitted goes to the Trash (so it can come back),
@@ -793,6 +805,9 @@ public final class BurrowModel {
             if (Int(dirty.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1) > 0 {
                 show("That worktree has uncommitted changes now. Commit or stash first."); return
             }
+            if let working = await Scanners.workingFolders(), let p = Scanners.program(in: w.path, working) {
+                show("\(p) is working in that worktree. Close it first."); return
+            }
             if let env = await ActionRunner.envFile(in: w.path) {
                 show("That worktree holds \(Paths.short(env)). Burrow never moves .env files; move it out first, or remove the worktree with git."); return
             }
@@ -803,6 +818,8 @@ public final class BurrowModel {
             if !out.moved.isEmpty {
                 _ = await Shell.sh("git -C \(Shell.quote(w.repo)) worktree prune 2>&1", timeout: 60)
                 dev?.worktrees.removeAll { $0.path == w.path }
+                devSelected.subtract((dev?.buildFolders ?? []).filter { $0.worktree == w.path }.map(\.path))
+                dev?.buildFolders.removeAll { $0.worktree == w.path }
             }
             show(out.moved.isEmpty ? "Could not move it: \((out.skipped + out.failed).first?.why ?? "unknown")" : "Worktree moved to the Trash.")
         }

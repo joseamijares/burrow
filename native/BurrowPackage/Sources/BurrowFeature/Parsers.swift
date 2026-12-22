@@ -296,6 +296,8 @@ public func parseOldFiles(_ text: String, now: Date = Date()) -> [OldFile] {
 public struct Worktree: Codable, Hashable, Sendable, Identifiable {
     public var repo: String, path: String, branch: String
     public var last: Double, dirty: Int, merged: Bool, kb: Double, missing: Bool
+    /// The program working in it (its current folder is there), when the scan saw one.
+    public var busy: String?
     public var id: String { path }
     public var idle: Int { Fmt.days(last) ?? 0 }
     public var bytes: Double { kb * 1024 }
@@ -303,6 +305,8 @@ public struct Worktree: Codable, Hashable, Sendable, Identifiable {
 
 public struct BuildFolder: Codable, Hashable, Sendable, Identifiable {
     public var path: String, last: Double, kb: Double
+    /// The worktree it's inside, if any. Only the build folder goes; the worktree stays.
+    public var worktree: String?
     public var id: String { path }
     public var idle: Int { Fmt.days(last) ?? 0 }
     public var bytes: Double { kb * 1024 }
@@ -342,7 +346,10 @@ public struct DevScan: Codable, Sendable {
             switch p.first {
             case "W" where p.count >= 9:
                 d.worktrees.append(Worktree(repo: p[1], path: p[2], branch: p[3], last: max(n(4), n(5)), dirty: Int(n(6)),
-                                            merged: p[7] == "1", kb: n(8), missing: n(5) == 0 && n(8) == 0))
+                                            merged: p[7] == "1", kb: n(8), missing: n(5) == 0 && n(8) == 0,
+                                            busy: p.count > 9 && !p[9].isEmpty ? p[9] : nil))
+            case "B" where p.count >= 5:
+                d.buildFolders.append(BuildFolder(path: p[2], last: n(3), kb: n(4), worktree: p[1]))
             case "A" where p.count >= 5:
                 d.buildFolders.append(BuildFolder(path: p[1], last: max(n(2), n(3)), kb: n(4)))
             case "X" where p.count >= 3 && n(2) > 51200:
@@ -357,12 +364,58 @@ public struct DevScan: Codable, Sendable {
             }
         }
         d.agentDirs.sort { $0.kb > $1.kb }
+        // A worktree touched yesterday isn't idle because its node_modules is old.
+        let touched = Dictionary(d.worktrees.map { ($0.path, $0.last) }, uniquingKeysWith: max)
+        for i in d.buildFolders.indices {
+            if let w = d.buildFolders[i].worktree { d.buildFolders[i].last = max(d.buildFolders[i].last, touched[w] ?? 0) }
+        }
         return d
+    }
+
+    /// Build folders of one worktree, shown and ticked together.
+    public struct WorktreeBuilds: Identifiable, Sendable {
+        public var worktree: Worktree, folders: [BuildFolder]
+        public var id: String { worktree.path }
+        public var bytes: Double { folders.reduce(0) { $0 + $1.bytes } }
+        public var paths: Set<String> { Set(folders.map(\.path)) }
+        public var idle: Int { folders.map(\.idle).min() ?? 0 }
+        /// "node_modules, apps/web/.next": where they are inside the worktree.
+        public var names: String { folders.map { String($0.path.dropFirst(worktree.path.count + 1)) }.joined(separator: ", ") }
+    }
+
+    /// Build folders outside worktrees.
+    public var projectBuilds: [BuildFolder] { buildFolders.filter { $0.worktree == nil } }
+
+    /// Worktrees with build folders Burrow may move, largest first.
+    public var worktreeBuilds: [WorktreeBuilds] {
+        let by = Dictionary(grouping: buildFolders.filter { $0.worktree != nil && Guard.refusal(for: $0.path, checkFileSystem: false) == nil }) { $0.worktree! }
+        return worktrees.compactMap { w in by[w.path].map { WorktreeBuilds(worktree: w, folders: $0.sorted { $0.kb > $1.kb }) } }.sorted { $0.bytes > $1.bytes }
+    }
+
+    /// Ticked to begin with: untouched for two weeks, and nothing running in the worktree.
+    public var suggestedBuilds: Set<String> {
+        Set(projectBuilds.filter { $0.idle >= 14 }.map(\.path)).union(worktreeBuilds.filter { $0.worktree.busy == nil && $0.idle >= 14 }.flatMap(\.paths))
+    }
+
+    /// Takes moved build folders out of the list and off their worktree's size.
+    public mutating func forget(_ moved: [String]) {
+        for b in buildFolders where moved.contains(b.path) {
+            if let w = b.worktree, let i = worktrees.firstIndex(where: { $0.path == w }) { worktrees[i].kb = max(0, worktrees[i].kb - b.kb) }
+        }
+        buildFolders.removeAll { moved.contains($0.path) }
+        if let dd = derivedData, moved.contains(dd.path) { derivedData = nil }
     }
 
     public var staleWorktrees: [Worktree] { worktrees.filter { $0.idle >= 30 } }
     public var idleBuildBytes: Double {
-        buildFolders.filter { $0.idle >= 14 }.reduce(0) { $0 + $1.bytes } + (derivedData?.bytes ?? 0)
+        let idle = suggestedBuilds
+        return buildFolders.filter { idle.contains($0.path) }.reduce(0) { $0 + $1.bytes } + (derivedData?.bytes ?? 0)
+    }
+    /// Old worktrees and idle build folders, counting a build folder in an old worktree once.
+    public var leftoverBytes: Double {
+        let stale = Set(staleWorktrees.map(\.path)), idle = suggestedBuilds
+        return staleWorktrees.reduce(0) { $0 + $1.bytes } + (derivedData?.bytes ?? 0)
+            + buildFolders.filter { idle.contains($0.path) && !stale.contains($0.worktree ?? "") }.reduce(0) { $0 + $1.bytes }
     }
 }
 

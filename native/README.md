@@ -114,7 +114,13 @@ same keychain profile and the same secret names.
   - Tools are also removed for good, because their own uninstaller (`brew`,
     `npm`, …) does the removing. The preview says so.
   - A worktree is moved to the Trash and then `git worktree prune` runs, and
-    only if nothing in it is uncommitted at that moment.
+    only if nothing in it is uncommitted at that moment. One a program is
+    working in stays.
+  - Build folders inside a worktree can go on their own; the code, the branch
+    and uncommitted changes stay. Right before each one moves, Burrow checks
+    that git ignores it, that git tracks nothing in it, and that no program is
+    working in the worktree (its current folder, from `lsof`). They start
+    ticked only when the worktree has been untouched for 14 days.
 - **Never touched** (`Safety.swift`, tested):
   - iCloud Drive (`~/Library/Mobile Documents`), `~/Library/CloudStorage`,
     and anything macOS reports as synced with iCloud.

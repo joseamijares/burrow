@@ -232,6 +232,33 @@ public enum Mole {
 public enum Scanners {
     public static func oldFiles() async -> [OldFile] { parseOldFiles((await Shell.script("oldfiles", timeout: 300)).stdout) }
     public static func dev() async -> DevScan { DevScan.parse((await Shell.script("devscan", timeout: 900)).stdout) }
+
+    /// The folders programs are working in right now, with the program's name.
+    static func workingFolders() async -> [(folder: String, program: String)]? {
+        let r = await Shell.run("/usr/sbin/lsof", ["-a", "-d", "cwd", "-u", "\(getuid())", "-Fcn"], timeout: 30)
+        var out: [(folder: String, program: String)] = [], program = ""
+        for l in r.stdout.split(separator: "\n") {
+            if l.hasPrefix("c") { program = String(l.dropFirst()) } else if l.hasPrefix("n/") { out.append((String(l.dropFirst()), program)) }
+        }
+        return out.isEmpty ? nil : out   // Burrow itself is always in it, so empty means lsof failed
+    }
+
+    static func program(in folder: String, _ working: [(folder: String, program: String)]) -> String? {
+        let real = URL(fileURLWithPath: folder).resolvingSymlinksInPath().path
+        return working.first { w in [folder, real, "/private" + real].contains { w.folder == $0 || w.folder.hasPrefix($0 + "/") } }?.program
+    }
+
+    /// Asked again right before a build folder leaves a worktree: nil when it may go, otherwise why not.
+    static func worktreeBuildRefusal(_ path: String, in worktree: String, working: [(folder: String, program: String)]?) async -> String? {
+        guard path.hasPrefix(worktree + "/") else { return "not inside that worktree" }
+        guard let working else { return "Burrow couldn't check what is running in the worktree" }
+        if let p = program(in: worktree, working) { return "\(p) is working in the worktree" }
+        let parent = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+        let tracked = await Shell.run("/usr/bin/env", ["git", "-C", parent, "ls-files", "--", ":(literal)\(name)"], timeout: 30)
+        guard tracked.ok else { return "git couldn't check it" }
+        guard tracked.stdout.isEmpty else { return "git tracks files in it" }
+        return await Shell.run("/usr/bin/env", ["git", "-C", parent, "check-ignore", "-q", "--", name], timeout: 30).ok ? nil : "git doesn't ignore it"
+    }
     public static func tools() async -> [Tool] { parseTools((await Shell.script("tools", timeout: 300)).stdout) }
     public static func netCheck() async -> NetCheck { parseNetCheck((await Shell.script("netcheck", timeout: 60)).stdout) }
 }

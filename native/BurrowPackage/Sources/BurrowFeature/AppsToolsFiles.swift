@@ -223,7 +223,7 @@ struct DeveloperView: View {
             SectionHead("Git worktrees", "\(dev.staleWorktrees.count) untouched 30+ days, of \(wts.count)")
             if wts.isEmpty { Empty(text: "No extra worktrees found.") }
             ForEach(wts) { w in
-                let canRemove = w.missing || (w.dirty == 0 && w.idle >= 30)
+                let canRemove = w.missing || (w.dirty == 0 && w.idle >= 30 && w.busy == nil)
                 RuledRow {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -243,7 +243,7 @@ struct DeveloperView: View {
                     SizeText(bytes: w.bytes)
                     Button(w.missing ? "Prune" : "Remove") { Task { await model.removeWorktree(w) } }
                         .buttonStyle(LinkButton()).disabled(!canRemove || model.busy != nil)
-                        .help(canRemove ? "" : w.dirty > 0 ? "Commit or stash first" : "Used in the last 30 days")
+                        .help(canRemove ? "" : w.busy.map { "\($0) is working in it" } ?? (w.dirty > 0 ? "Commit or stash first" : "Used in the last 30 days"))
                         .frame(minWidth: 64, alignment: .trailing)
                 }
             }
@@ -252,8 +252,8 @@ struct DeveloperView: View {
     }
 
     func builds(_ dev: DevScan) -> some View {
-        let arts = dev.buildFolders.sorted { $0.kb > $1.kb }
-        var sel = arts.filter { model.devSelected.contains($0.path) }.reduce(0) { $0 + $1.bytes }
+        let arts = dev.projectBuilds.sorted { $0.kb > $1.kb }, inWorktrees = dev.worktreeBuilds
+        var sel = dev.buildFolders.filter { model.devSelected.contains($0.path) }.reduce(0) { $0 + $1.bytes }
         if let dd = dev.derivedData, model.devSelected.contains(dd.path) { sel += dd.bytes }
         return VStack(alignment: .leading, spacing: 0) {
             SectionHead("Build folders", "\(arts.count) over 50 MB, ignored by git")
@@ -274,12 +274,40 @@ struct DeveloperView: View {
                     SizeText(bytes: a.bytes)
                 }
             }
+            if !inWorktrees.isEmpty {
+                SectionHead("Build folders in worktrees", "\(Fmt.bytes(inWorktrees.reduce(0) { $0 + $1.bytes })) in \(Fmt.plural(inWorktrees.count, "worktree"))").padding(.top, 36)
+                ForEach(inWorktrees) { worktreeBuild($0) }
+                Lede(text: "Only these folders go to the Trash. The code, the branch and uncommitted changes stay, and the next install or build makes the folders again.", size: 13).padding(.top, 8)
+            }
             HStack {
                 Spacer()
                 Button("Move \(Fmt.bytes(sel)) to Trash") { Task { await model.trashDev() } }.buttonStyle(PrimaryButton()).disabled(sel <= 0 || model.busy != nil)
             }
             .padding(.top, 14)
         }
+    }
+
+    func worktreeBuild(_ g: DevScan.WorktreeBuilds) -> some View {
+        let ticked = g.paths.intersection(model.devSelected), w = g.worktree
+        return RuledRow {
+            Checkbox(state: ticked.isEmpty ? .off : ticked.count == g.paths.count ? .on : .mixed) {
+                if ticked.count == g.paths.count { model.devSelected.subtract(g.paths) } else { model.devSelected.formUnion(g.paths) }
+            }
+            .disabled(w.busy != nil)
+            .accessibilityLabel("Build folders in \((w.path as NSString).lastPathComponent)")
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text((w.repo as NSString).lastPathComponent).font(Typo.body(15, .medium))
+                    Text((w.path as NSString).lastPathComponent).font(Typo.mono(12)).foregroundStyle(Ink.muted).lineLimit(1)
+                }
+                Text(g.names).font(Typo.mono(11)).foregroundStyle(Ink.muted).lineLimit(1).truncationMode(.middle).help(g.names)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let p = w.busy { Tag(text: "\(p) is working here", tone: .warn) }
+            else { Text(g.idle < 14 ? "used \(g.idle == 0 ? "today" : Fmt.plural(g.idle, "day") + " ago")" : "idle \(g.idle) days").font(Typo.body(13)).foregroundStyle(g.idle < 14 ? Ink.warn : Ink.muted2) }
+            SizeText(bytes: g.bytes)
+        }
+        .opacity(w.busy == nil ? 1 : 0.7)
     }
 
     func toggle(_ p: String) { if model.devSelected.contains(p) { model.devSelected.remove(p) } else { model.devSelected.insert(p) } }
