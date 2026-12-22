@@ -9,6 +9,7 @@ public struct TrashItem: Hashable, Sendable, Identifiable {
     var identity: String? = nil
     /// `Trash.Reading.marker`; nil when Burrow couldn't read all of it, so the size isn't known either.
     var marker: UInt64? = nil
+    var linkedChange: Int64 = 0
     var read = Date.distantPast
     public var id: String { path }
 }
@@ -41,7 +42,7 @@ public enum Trash {
                 if !mine.isEmpty { g.addTask { mine.map { i in
                     guard let r = read(i.path) else { return i }
                     var i = i
-                    i.size = r.size; i.marker = r.marker; i.read = Date()
+                    i.size = r.size; i.marker = r.marker; i.linkedChange = r.linkedChange; i.read = Date()
                     return i
                 } } }
             }
@@ -56,6 +57,8 @@ public enum Trash {
         var marker: UInt64
         /// Files in it that also have a name elsewhere (or a second one in here).
         var linked: Set<UInt64> = []
+        /// The latest change to any of those, except the ones Burrow made (nanoseconds since 1970).
+        var linkedChange: Int64 = 0
     }
 
     /// Looks through one item and everything in it, without following links; nil when a folder in it
@@ -63,8 +66,9 @@ public enum Trash {
     ///
     /// The marker holds each file's change time too, which shows an edit even when its date was put
     /// back. Not for a file with several names (pnpm's node_modules share theirs): deleting one name
-    /// changes that time for the others. `unlinked` is the ones Burrow just deleted a name of.
-    static func read(_ path: String, unlinked: Set<UInt64> = []) -> Reading? {
+    /// changes that time for the others. Those are compared through `linkedChange`, where `unlinked`
+    /// says which files Burrow deleted a name of, and when it was done: only a later change counts.
+    static func read(_ path: String, unlinked: [UInt64: Int64] = [:]) -> Reading? {
         guard let start = strdup(path) else { return nil }
         defer { free(start) }
         var paths: [UnsafeMutablePointer<CChar>?] = [start, nil]
@@ -81,14 +85,15 @@ public enum Trash {
             }
             guard let s = e.pointee.fts_statp?.pointee else { return nil }
             // A file with several names in here takes its space once.
-            let inode = UInt64(s.st_ino), shared = s.st_mode & S_IFMT != S_IFDIR && (s.st_nlink > 1 || unlinked.contains(inode))
+            let inode = UInt64(s.st_ino), shared = s.st_mode & S_IFMT != S_IFDIR && (s.st_nlink > 1 || unlinked[inode] != nil)
             if !shared || out.linked.insert(inode).inserted { out.size += Double(s.st_blocks) * 512 }
+            let changed = Int64(s.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(s.st_ctimespec.tv_nsec)
+            if shared, changed > unlinked[inode] ?? 0 { out.linkedChange = max(out.linkedChange, changed) }
             var h: UInt64 = 0xcbf2_9ce4_8422_2325   // FNV-1a; added up, so the order doesn't matter
             func mix(_ b: UInt8) { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
             var c = UnsafePointer(e.pointee.fts_path!)
             while c.pointee != 0 { mix(UInt8(bitPattern: c.pointee)); c += 1 }
-            for v in [Int64(s.st_dev), Int64(bitPattern: inode), Int64(s.st_size), Int64(s.st_mtimespec.tv_sec), Int64(s.st_mtimespec.tv_nsec),
-                      shared ? 0 : Int64(s.st_ctimespec.tv_sec), shared ? 0 : Int64(s.st_ctimespec.tv_nsec)] {
+            for v in [Int64(s.st_dev), Int64(bitPattern: inode), Int64(s.st_size), Int64(s.st_mtimespec.tv_sec), Int64(s.st_mtimespec.tv_nsec), shared ? 0 : changed] {
                 withUnsafeBytes(of: v) { $0.forEach(mix) }
             }
             out.marker = out.marker &+ h
@@ -125,15 +130,14 @@ extension ActionRunner {
     static func emptyTrash(_ approved: Approved) async -> ActionOutcome {
         let plan = approved.plan, log = logFile(plan.kind), fm = FileManager.default
         writeLog(plan, outcome: nil, file: log)
-        var out = ActionOutcome(), unlinked: Set<UInt64> = []
+        var out = ActionOutcome(), unlinked: [UInt64: Int64] = [:]
         for item in plan.paths {
             if let why = Trash.refusal(item.path) { out.skipped.append((item.path, why)); continue }
             guard Trash.identity(item.path) != nil else { out.skipped.append((item.path, "already gone")); continue }
             if modified(item.path) != item.modified { out.skipped.append((item.path, "changed since the preview")); continue }
             // Last, right before it goes: a folder's own date doesn't show an edit deeper inside.
             guard let then = item.marker, let now = Trash.read(item.path, unlinked: unlinked) else { out.skipped.append((item.path, "Burrow couldn't read all of it")); continue }
-            guard now.marker == then else { out.skipped.append((item.path, "changed since the preview")); continue }
-            unlinked.formUnion(now.linked)
+            guard now.marker == then, now.linkedChange <= item.linkedChange else { out.skipped.append((item.path, "changed since the preview")); continue }
             do {
                 try fm.removeItem(atPath: item.path)   // a symlink goes as the link itself
                 out.moved.append(item.path)
@@ -141,6 +145,9 @@ extension ActionRunner {
             } catch {
                 out.failed.append((item.path, error.localizedDescription))
             }
+            // Even when it failed: some of it may be gone.
+            let done = Int64(Date().timeIntervalSince1970 * 1_000_000_000)
+            for f in now.linked { unlinked[f] = done }
         }
         writeLog(plan, outcome: out, file: log)
         History.append(HistoryEntry(t: Date().timeIntervalSince1970, kind: plan.kind, freed: out.freed, how: "manual",
@@ -186,7 +193,7 @@ extension BurrowModel {
         let total = items.reduce(0) { $0 + $1.size }, size = total > 0 ? " · \(Fmt.bytes(total))" : ""
         guard let ok = await ask(Plan(kind: "empty-trash", title: "Empty the Trash?",
                                       body: Self.emptyBody(items.count, unread: unread),
-                                      paths: items.map { PlannedPath(path: $0.path, size: $0.size, modified: $0.modified, marker: $0.marker) },
+                                      paths: items.map { PlannedPath(path: $0.path, size: $0.size, modified: $0.modified, marker: $0.marker, linkedChange: $0.linkedChange) },
                                       confirm: "Empty Trash\(size)")) else { return }
         busy = "Emptying the Trash…"
         let out = await ActionRunner.emptyTrash(ok)

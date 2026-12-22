@@ -101,14 +101,7 @@ final class TrashTests: XCTestCase {
         let m = BurrowModel(), top = "it's \"odd\" $(x).txt"
         async let done: Void = m.emptyTrash()
         try await answer(m, true) {
-            for file in [top, "old folder/inside/big"].map({ self.bin.appendingPathComponent($0) }) {
-                var s = stat()
-                XCTAssertEqual(lstat(file.path, &s), 0)
-                let h = try FileHandle(forWritingTo: file)
-                try h.write(contentsOf: Data("an edit".utf8)); try h.close()
-                var times = [s.st_atimespec, s.st_mtimespec]
-                XCTAssertEqual(utimensat(AT_FDCWD, file.path, &times, 0), 0)
-            }
+            for file in [top, "old folder/inside/big"] { try self.editKeepingDate(self.bin.appendingPathComponent(file)) }
         }
         await done
         XCTAssertEqual(try names(), [top, "old folder"])
@@ -136,6 +129,50 @@ final class TrashTests: XCTestCase {
         try await answer(m, true)
         await done
         XCTAssertEqual(try names(), [], m.toast ?? "")
+    }
+
+    /// Writes over the start of a file, then puts its date back.
+    private func editKeepingDate(_ file: URL) throws {
+        var s = stat()
+        XCTAssertEqual(lstat(file.path, &s), 0)
+        let h = try FileHandle(forWritingTo: file)
+        try h.write(contentsOf: Data("an edit".utf8)); try h.close()
+        var times = [s.st_atimespec, s.st_mtimespec]
+        XCTAssertEqual(utimensat(AT_FDCWD, file.path, &times, 0), 0)
+    }
+
+    func testKeepsFoldersWhoseSharedFileWasEdited() async throws {
+        // one and two share "a"; three and four share "b", which nobody touches.
+        for (n, f, from) in [("one", "a", nil), ("two", "a", "one"), ("three", "b", nil), ("four", "b", "three")] as [(String, String, String?)] {
+            let d = bin.appendingPathComponent(n + "/in")
+            try fm.createDirectory(at: d, withIntermediateDirectories: true)
+            if let from { try fm.linkItem(at: bin.appendingPathComponent("\(from)/in/\(f)"), to: d.appendingPathComponent(f)) }
+            else { try Data(count: 50_000).write(to: d.appendingPathComponent(f)) }
+        }
+        let m = BurrowModel()
+        async let done: Void = m.emptyTrash()
+        try await answer(m, true) { try self.editKeepingDate(self.bin.appendingPathComponent("two/in/a")) }
+        await done
+        XCTAssertEqual(try names(), ["one", "two"], m.toast ?? "")
+    }
+
+    /// Between two deletions: Burrow's own change to a shared file is fine, a later edit isn't.
+    func testTellsItsOwnChangeToASharedFileFromAnEdit() throws {
+        let one = bin.appendingPathComponent("one"), two = bin.appendingPathComponent("two")
+        for d in [one, two] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        try Data(count: 50_000).write(to: one.appendingPathComponent("a"))
+        try fm.linkItem(at: one.appendingPathComponent("a"), to: two.appendingPathComponent("a"))
+        let before = try XCTUnwrap(Trash.read(two.path))
+        try fm.removeItem(at: one)
+        let done = Int64(Date().timeIntervalSince1970 * 1_000_000_000)
+        let unlinked = Dictionary(uniqueKeysWithValues: before.linked.map { ($0, done) })
+        let after = try XCTUnwrap(Trash.read(two.path, unlinked: unlinked))
+        XCTAssertEqual(after.marker, before.marker)
+        XCTAssertLessThanOrEqual(after.linkedChange, before.linkedChange)
+        try editKeepingDate(two.appendingPathComponent("a"))
+        let edited = try XCTUnwrap(Trash.read(two.path, unlinked: unlinked))
+        XCTAssertEqual(edited.marker, before.marker, "only the change time shows it")
+        XCTAssertGreaterThan(edited.linkedChange, before.linkedChange)
     }
 
     func testAFolderThatGrewInsideIsMeasuredAgain() async throws {
