@@ -98,8 +98,9 @@ public enum Shell {
     }
 
     /// One of the bundled scan scripts (Scripts/), run from Burrow's support folder.
-    public static func script(_ name: String, _ args: [String] = [], input: String? = nil, timeout: TimeInterval = 300) async -> Result {
-        await run("/bin/bash", [Paths.scripts.appendingPathComponent("\(name).sh").path] + args, input: input, timeout: timeout)
+    public static func script(_ name: String, _ args: [String] = [], input: String? = nil, timeout: TimeInterval = 300,
+                              onLine: (@Sendable (String) -> Void)? = nil) async -> Result {
+        await run("/bin/bash", [Paths.scripts.appendingPathComponent("\(name).sh").path] + args, input: input, timeout: timeout, onLine: onLine)
     }
 
     /// Single-quotes a value for bash.

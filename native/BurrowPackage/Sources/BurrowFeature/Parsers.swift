@@ -58,6 +58,12 @@ public struct CleanScan: Codable, Sendable {
         return CleanScan(categories: cats.filter { !$0.items.isEmpty }, at: at).groupingTrash()
     }
 
+    /// After Burrow emptied the Trash.
+    mutating func dropTrash() {
+        for i in categories.indices { categories[i].items.removeAll(where: \.isTrash) }
+        categories.removeAll(where: \.items.isEmpty)
+    }
+
     /// Mole lists each thing in the Trash, but empties it all or not at all: keeping one item
     /// on its whitelist keeps the whole folder. So Burrow shows the Trash as one row.
     func groupingTrash() -> CleanScan {
@@ -337,6 +343,8 @@ public struct DevScan: Codable, Sendable {
     public var oldSessions: [OldSessions] = []
     public var launchAgents: [LaunchAgent] = []
     public var at = Date()
+    /// How many worktrees the scan is going to measure.
+    public var expected: Int?
 
     public static func parse(_ text: String) -> DevScan {
         var d = DevScan()
@@ -350,6 +358,7 @@ public struct DevScan: Codable, Sendable {
                                             busy: p.count > 9 && !p[9].isEmpty ? p[9] : nil))
             case "B" where p.count >= 5:
                 d.buildFolders.append(BuildFolder(path: p[2], last: n(3), kb: n(4), worktree: p[1]))
+            case "N": d.expected = Int(n(1))
             case "A" where p.count >= 5:
                 d.buildFolders.append(BuildFolder(path: p[1], last: max(n(2), n(3)), kb: n(4)))
             case "X" where p.count >= 3 && n(2) > 51200:

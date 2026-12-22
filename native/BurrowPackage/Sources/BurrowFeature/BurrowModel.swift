@@ -105,6 +105,11 @@ public final class BurrowModel {
     public var dev: DevScan?
     public var devBusy = false
     public var devSelected: Set<String> = []
+    /// What the running developer scan has done so far.
+    public var devProgress: String?
+    /// What's in the Trash; nil until read, or when macOS won't let Burrow look.
+    public internal(set) var trash: [TrashItem]?
+    @ObservationIgnored var trashLook = 0
     public var net: NetCheck?
     public var netBusy = false
     public var optimize: OptimizeReport?
@@ -157,6 +162,7 @@ public final class BurrowModel {
         sweepPending = FileManager.default.fileExists(atPath: Paths.sweepPending.path)
         history = History.load()
         phase = .ready
+        Task { await refreshTrash() }
         await refreshStatus()
         Task { await checkMole(force: false) }
         scanClean()
@@ -283,7 +289,8 @@ public final class BurrowModel {
 
     public var oldTotal: Double { (old ?? []).reduce(0) { $0 + $1.size } }
     public var devTotal: Double { dev?.leftoverBytes ?? 0 }
-    public var reclaimSafe: Double { scan?.total ?? 0 }
+    /// Without the Trash, which Clean leaves alone unless you tick it. TrashBanner shows that.
+    public var reclaimSafe: Double { (scan?.total ?? 0) - (scan?.categories.flatMap(\.items).filter(\.isTrash).reduce(0) { $0 + $1.size } ?? 0) }
     public var reclaimReview: Double { oldTotal + devTotal }
     public var reclaimAll: Double { reclaimSafe + reclaimReview }
     public var unusedApps: [InstalledApp] { (apps ?? []).filter { $0.isUnused() } }
@@ -470,6 +477,7 @@ public final class BurrowModel {
         notify(said.notification)
         show(said.toast)
         excluded = []   // what you unticked was for this run only
+        Task { await refreshTrash() }
         self.scan = nil
         scanFresh = false
         save()
@@ -667,6 +675,7 @@ public final class BurrowModel {
                 tools?.removeAll { $0.kind == .cask && $0.name == token }
             }
         }
+        Task { await refreshTrash() }
         // Give the history line its app name (trash() wrote a generic one).
         rewriteLastHistory(note: "\(app.name), \(Fmt.plural(out.moved.count, "item"))\(cask.map { ", Homebrew cask \($0) removed" } ?? "")")
         busy = nil
@@ -675,7 +684,7 @@ public final class BurrowModel {
             show(appGone ? "\(out.failed.count) item(s) could not be moved; they are probably owned by the system or in use."
                  : "\(app.name) itself could not be moved, usually because it was installed for all users. In Terminal: mo uninstall \"\(app.uninstallName)\"")
         } else {
-            show("\(app.name) and \(Fmt.plural(max(0, out.moved.count - 1), "related item")) moved to the Trash (\(Fmt.bytes(out.freed))).")
+            show("\(app.name) and \(Fmt.plural(max(0, out.moved.count - 1), "related item")) moved to the Trash (\(Fmt.bytes(out.freed))). Empty the Trash to free the space.")
         }
     }
 
@@ -736,13 +745,14 @@ public final class BurrowModel {
     public func trashOld() async {
         let items = (old ?? []).filter { oldSelected.contains($0.path) }
         guard !items.isEmpty, let ok = await ask(Plan(kind: "trash-old", title: "Move \(Fmt.plural(items.count, "file")) to the Trash?",
-                                                      body: "You can put them back from the Trash until it is emptied.",
+                                                      body: "You can put them back from the Trash until it is emptied. The space is free after that.",
                                                       paths: items.map { PlannedPath.now($0.path, size: $0.size) }, confirm: "Move to Trash")) else { return }
         busy = "Moving to Trash…"
         let out = await ActionRunner.trash(ok)
         busy = nil
         old?.removeAll { out.moved.contains($0.path) }
         oldSelected.subtract(out.moved)
+        Task { await refreshTrash() }
         history = History.load()
         save()
         show(out.summary)
@@ -750,18 +760,46 @@ public final class BurrowModel {
 
     // MARK: Developer
 
+    /// Tests put a stand-in here.
+    @ObservationIgnored var readDev: @Sendable (@escaping @Sendable (String) -> Void) async -> (text: String, ok: Bool) = { await Scanners.dev(onLine: $0) }
+
+    /// The first scan fills the page as it goes. A later one keeps the last list until it's done.
+    /// Nothing can be moved meanwhile: the scan may have measured it already and would list it again.
     public func scanDev() async {
         guard !devBusy else { return }
         devBusy = true
-        let d = await Scanners.dev()
+        defer { devBusy = false; devProgress = nil }
+        let first = dev == nil, read = readDev
+        let (lines, feed) = AsyncStream.makeStream(of: String.self)
+        async let finished = { let r = await read { feed.yield($0) }; feed.finish(); return r }()
+        var text = "", shown = Date.distantPast, offered: Set<String> = []
+        for await l in lines {
+            text += l + "\n"
+            guard -shown.timeIntervalSinceNow > 0.4 else { continue }
+            shown = Date()
+            let d = DevScan.parse(text)
+            devProgress = Self.progress(d)
+            guard first else { continue }
+            dev = d
+            devSelected.formUnion(d.suggestedBuilds.subtracting(offered))   // what you untick meanwhile stays unticked
+            offered.formUnion(d.suggestedBuilds)
+        }
+        let end = await finished
+        guard end.ok || first else { show("The developer scan stopped early, so the last list stays."); return }
+        let d = DevScan.parse(end.text)
         dev = d
-        devSelected = d.suggestedBuilds
+        devSelected = first ? devSelected.union(d.suggestedBuilds.subtracting(offered)) : d.suggestedBuilds
         save()
-        devBusy = false
+        if !end.ok { show("The developer scan stopped early. Some folders may be missing.") }
+    }
+
+    static func progress(_ d: DevScan) -> String? {
+        guard let n = d.expected, n > 0 else { return nil }
+        return d.worktrees.count < n ? "Measured \(d.worktrees.count) of \(Fmt.plural(n, "worktree"))…" : "Measured \(Fmt.plural(n, "worktree")). Looking at other build folders…"
     }
 
     public func trashDev() async {
-        guard let dev else { return }
+        guard let dev, !devBusy else { return }
         var items = dev.buildFolders.filter { devSelected.contains($0.path) }
         if let dd = dev.derivedData, devSelected.contains(dd.path) { items.append(dd) }
         guard !items.isEmpty, let ok = await ask(Plan(kind: "trash-dev", title: "Move \(Fmt.plural(items.count, "build folder")) to the Trash?",
@@ -777,6 +815,7 @@ public final class BurrowModel {
         })
         busy = nil
         self.dev?.forget(out.moved)
+        Task { await refreshTrash() }
         devSelected.subtract(out.moved)
         history = History.load()
         save()
@@ -793,6 +832,7 @@ public final class BurrowModel {
     /// A worktree with nothing uncommitted goes to the Trash (so it can come back),
     /// then `git worktree prune` clears git's record of it. The branch stays.
     public func removeWorktree(_ w: Worktree) async {
+        guard !devBusy else { return }
         if w.missing {
             guard let ok = await ask(Plan(kind: "worktree", title: "Prune missing worktree?", body: "The folder is already gone. This clears git's record of it.",
                                           paths: [PlannedPath(path: w.path, size: 0)], commands: ["git -C \(Shell.quote(w.repo)) worktree prune 2>&1"],
@@ -821,7 +861,8 @@ public final class BurrowModel {
                 devSelected.subtract((dev?.buildFolders ?? []).filter { $0.worktree == w.path }.map(\.path))
                 dev?.buildFolders.removeAll { $0.worktree == w.path }
             }
-            show(out.moved.isEmpty ? "Could not move it: \((out.skipped + out.failed).first?.why ?? "unknown")" : "Worktree moved to the Trash.")
+            Task { await refreshTrash() }
+            show(out.moved.isEmpty ? "Could not move it: \((out.skipped + out.failed).first?.why ?? "unknown")" : "Worktree moved to the Trash. Empty the Trash to free the space.")
         }
         history = History.load()
         save()
@@ -856,9 +897,10 @@ public final class BurrowModel {
             dev?.oldSessions[i].bytes = 0
             ActionRunner.record("trim", freed: o.bytes, note: "\(r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) files")
         }
+        Task { await refreshTrash() }
         history = History.load()
         save()
-        show(r.ok ? "Moved to the Trash." : "Could not move: \(r.tail)")
+        show(r.ok ? "Moved to the Trash. Empty the Trash to free the space." : "Could not move: \(r.tail)")
     }
 
     public func openSweep() {

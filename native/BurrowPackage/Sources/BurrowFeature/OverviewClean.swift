@@ -6,6 +6,7 @@ struct OverviewView: View {
     var body: some View {
         Page {
             AccessBanner(model: model)
+            TrashBanner(model: model)
             if model.sweepPending {
                 Banner(text: "Your monthly project sweep is ready. Review idle build folders and old worktrees.", info: true) {
                     Button("Review now") { model.openSweep() }.buttonStyle(LinkButton(size: 13))

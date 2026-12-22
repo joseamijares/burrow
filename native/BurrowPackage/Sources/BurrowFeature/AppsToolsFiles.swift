@@ -134,6 +134,7 @@ struct OldFilesView: View {
         let sel = items.filter { model.oldSelected.contains($0.path) }.reduce(0) { $0 + $1.size }
         Page {
             AccessBanner(model: model)
+            TrashBanner(model: model)
             PageHead(title: model.old != nil ? "\(Fmt.bytes(model.oldTotal)) you forgot" : "Old files",
                      lede: "Installers anywhere in Downloads, Desktop and Documents, plus files over 300 MB you have not opened in four months. These go to the Trash, so you can still get them back. iCloud-synced files are never touched.") {
                 ScanButton(busy: model.oldBusy, scanned: model.old != nil) { Task { await model.scanOld() } }
@@ -198,11 +199,13 @@ struct DeveloperView: View {
     var body: some View {
         Page {
             AccessBanner(model: model)
+            TrashBanner(model: model)
             PageHead(title: model.dev != nil ? "\(Fmt.bytes(model.devTotal)) of dev leftovers" : "Developer",
                      lede: "Git worktrees, idle build folders, Xcode data, coding-agent folders and launch agents. Scans ~/Documents, ~/Projects, ~/GitHub, ~/dev and your Mole purge paths. Nothing here runs on a schedule.") {
                 ScanButton(busy: model.devBusy, scanned: model.dev != nil) { Task { await model.scanDev() } }
             }
             if let dev = model.dev {
+                if model.devBusy { Progress(text: (model.devProgress ?? "Reading git repositories…") + " You can clean when the scan is done.") }
                 worktrees(dev)
                 builds(dev)
                 HStack(alignment: .top, spacing: 56) {
@@ -210,7 +213,7 @@ struct DeveloperView: View {
                     launchAgents(dev).frame(maxWidth: .infinity)
                 }
             } else if model.devBusy {
-                Progress(text: "Reading git repositories and measuring folders. This can take a minute.")
+                Progress(text: model.devProgress ?? "Reading git repositories…")
             } else {
                 Empty(text: "Not scanned yet.")
             }
@@ -221,7 +224,7 @@ struct DeveloperView: View {
         let wts = dev.worktrees.sorted { $0.idle > $1.idle }
         return VStack(alignment: .leading, spacing: 0) {
             SectionHead("Git worktrees", "\(dev.staleWorktrees.count) untouched 30+ days, of \(wts.count)")
-            if wts.isEmpty { Empty(text: "No extra worktrees found.") }
+            if wts.isEmpty { Empty(text: model.devBusy ? "None so far." : "No extra worktrees found.") }
             ForEach(wts) { w in
                 let canRemove = w.missing || (w.dirty == 0 && w.idle >= 30 && w.busy == nil)
                 RuledRow {
@@ -242,7 +245,7 @@ struct DeveloperView: View {
                     Text(w.missing ? "" : "touched " + Fmt.ago(w.last)).font(Typo.body(13)).foregroundStyle(Ink.muted2).frame(width: 150, alignment: .trailing)
                     SizeText(bytes: w.bytes)
                     Button(w.missing ? "Prune" : "Remove") { Task { await model.removeWorktree(w) } }
-                        .buttonStyle(LinkButton()).disabled(!canRemove || model.busy != nil)
+                        .buttonStyle(LinkButton()).disabled(!canRemove || model.busy != nil || model.devBusy)
                         .help(canRemove ? "" : w.busy.map { "\($0) is working in it" } ?? (w.dirty > 0 ? "Commit or stash first" : "Used in the last 30 days"))
                         .frame(minWidth: 64, alignment: .trailing)
                 }
@@ -265,7 +268,7 @@ struct DeveloperView: View {
                     SizeText(bytes: dd.bytes)
                 }
             }
-            if arts.isEmpty { Empty(text: "No build folders over 50 MB.") }
+            if arts.isEmpty { Empty(text: model.devBusy ? "None so far." : "No build folders over 50 MB.") }
             ForEach(arts.prefix(40)) { a in
                 RuledRow {
                     Checkbox(model.devSelected.contains(a.path)) { toggle(a.path) }
@@ -281,7 +284,7 @@ struct DeveloperView: View {
             }
             HStack {
                 Spacer()
-                Button("Move \(Fmt.bytes(sel)) to Trash") { Task { await model.trashDev() } }.buttonStyle(PrimaryButton()).disabled(sel <= 0 || model.busy != nil)
+                Button("Move \(Fmt.bytes(sel)) to Trash") { Task { await model.trashDev() } }.buttonStyle(PrimaryButton()).disabled(sel <= 0 || model.busy != nil || model.devBusy)
             }
             .padding(.top, 14)
         }
@@ -315,7 +318,7 @@ struct DeveloperView: View {
     func agents(_ dev: DevScan) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             SectionHead("Coding agents", "\(Fmt.bytes(dev.agentDirs.reduce(0) { $0 + $1.kb * 1024 })) on disk")
-            if dev.agentDirs.isEmpty { Empty(text: "No coding-agent folders found.") }
+            if dev.agentDirs.isEmpty { Empty(text: model.devBusy ? "None so far." : "No coding-agent folders found.") }
             ForEach(dev.agentDirs) { g in
                 let old = dev.oldSessions.first { $0.name == g.name }
                 RuledRow {
@@ -325,7 +328,7 @@ struct DeveloperView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     SizeText(bytes: g.kb * 1024)
-                    if let old, old.count > 0 { Button("Trash old") { Task { await model.trimSessions(g.name) } }.buttonStyle(LinkButton()) }
+                    if let old, old.count > 0 { Button("Trash old") { Task { await model.trimSessions(g.name) } }.buttonStyle(LinkButton()).disabled(model.busy != nil || model.devBusy) }
                     Button("Show") { model.reveal(Paths.home + "/" + g.name) }.buttonStyle(LinkButton())
                 }
             }
@@ -338,7 +341,7 @@ struct DeveloperView: View {
             SectionHead(title: "Starts at login") {
                 Button("See everything that starts at login") { model.tab = .startup }.buttonStyle(LinkButton(size: 13))
             }
-            if list.isEmpty { Empty(text: "No launch agents in ~/Library/LaunchAgents.") }
+            if list.isEmpty { Empty(text: model.devBusy ? "None so far." : "No launch agents in ~/Library/LaunchAgents.") }
             ForEach(list) { l in
                 RuledRow {
                     VStack(alignment: .leading, spacing: 2) {

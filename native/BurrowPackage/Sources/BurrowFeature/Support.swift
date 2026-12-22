@@ -19,6 +19,9 @@ public enum Paths {
     public static var moleConfig: URL { moleConfigOverride ?? URL(fileURLWithPath: home).appendingPathComponent(".config/mole") }
     public static var whitelist: URL { moleConfig.appendingPathComponent("whitelist") }
     public static var cleanList: URL { moleConfig.appendingPathComponent("clean-list.txt") }
+    /// Tests point this at a temporary folder, so they never empty the real one.
+    nonisolated(unsafe) static var trashOverride: URL?
+    public static var trash: URL { trashOverride ?? URL(fileURLWithPath: home).appendingPathComponent(".Trash") }
     public static let launchAgents = URL(fileURLWithPath: home).appendingPathComponent("Library/LaunchAgents")
 
     /// "~/…" for display.

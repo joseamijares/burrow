@@ -231,7 +231,11 @@ public enum Mole {
 
 public enum Scanners {
     public static func oldFiles() async -> [OldFile] { parseOldFiles((await Shell.script("oldfiles", timeout: 300)).stdout) }
-    public static func dev() async -> DevScan { DevScan.parse((await Shell.script("devscan", timeout: 900)).stdout) }
+    /// The scan's lines, as they come and in the end; `ok` is false when it was cut short.
+    static func dev(onLine: @escaping @Sendable (String) -> Void) async -> (text: String, ok: Bool) {
+        let r = await Shell.script("devscan", timeout: 900, onLine: onLine)
+        return (r.stdout, r.ok)
+    }
 
     /// The folders programs are working in right now, with the program's name.
     static func workingFolders() async -> [(folder: String, program: String)]? {

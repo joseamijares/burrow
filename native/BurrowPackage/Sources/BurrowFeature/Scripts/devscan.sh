@@ -90,6 +90,8 @@ list=$(while IFS= read -r g; do
     printf '%s\t%s\t%s\t%s\n' "$repo" "$wt" "$br" "$m"
   done
 done <<< "$repos")
+# How many are coming, so Burrow can show progress.
+printf 'N\t%s\n' "$(printf '%s' "$list" | grep -c '')"
 [ -n "$list" ] && printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 -P 4 -n 1 /bin/bash "$0" --worktree
 
 for r in "${roots[@]}"; do

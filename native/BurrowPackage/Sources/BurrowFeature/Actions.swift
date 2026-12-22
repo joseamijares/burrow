@@ -20,11 +20,15 @@ public struct HistoryEntry: Codable, Hashable, Sendable, Identifiable {
         "network-check": "Network check", "trash-old": "Old files to Trash", "trash-dev": "Build folders to Trash", "worktree": "Worktree to Trash",
         "launch-agent": "Launch agent removed", "login-item": "Login item removed", "uninstall": "App uninstalled", "tool-uninstall": "Tool uninstalled",
         "trim": "Old agent transcripts to Trash", "flush-dns": "DNS cache flushed", "optimize": "Optimize",
+        "empty-trash": "Trash emptied",
     ]
     public var label: String { Self.labels[kind] ?? kind }
 }
 
 public enum History {
+    /// Emptying the Trash isn't added: most of it was counted when it moved there.
+    static func total(_ entries: [HistoryEntry]) -> Double { entries.filter { $0.kind != "empty-trash" }.reduce(0) { $0 + $1.freed } }
+
     public static func load() -> [HistoryEntry] {
         guard let text = try? String(contentsOf: Paths.history, encoding: .utf8) else { return [] }
         let dec = JSONDecoder()
@@ -109,7 +113,7 @@ public struct ActionOutcome: Sendable {
         if freed > 0 { s += " (\(Fmt.bytes(freed)))" }
         if !skipped.isEmpty { s += ", skipped \(skipped.count)" }
         if !failed.isEmpty { s += ", \(failed.count) could not be moved" }
-        return s + "."
+        return s + "." + (freed > 0 ? " Empty the Trash to free the space." : "")
     }
 }
 

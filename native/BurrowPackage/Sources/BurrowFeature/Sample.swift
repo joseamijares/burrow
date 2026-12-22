@@ -109,6 +109,7 @@ extension BurrowModel {
           ○ Launch Agents all healthy
         @@burrow launch_agents_cleanup unchanged
         """, at: Date(timeIntervalSince1970: now - 600))
+        m.trash = [TrashItem(path: H + "/.Trash/node_modules", size: 1.7 * GB), TrashItem(path: H + "/.Trash/Install Xcode.xip", size: 3.4 * GB)]
         m.routinesOn = ["weekly-clean": true]
         m.when = [:]
         m.history = [
