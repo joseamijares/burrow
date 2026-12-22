@@ -202,7 +202,7 @@ struct DeveloperView: View {
             TrashBanner(model: model)
             PageHead(title: model.dev != nil ? "\(Fmt.bytes(model.devTotal)) of dev leftovers" : "Developer",
                      lede: "Git worktrees, idle build folders, Xcode data, coding-agent folders and launch agents. Scans ~/Documents, ~/Projects, ~/GitHub, ~/dev and your Mole purge paths. Nothing here runs on a schedule.") {
-                ScanButton(busy: model.devBusy, scanned: model.dev != nil) { Task { await model.scanDev() } }
+                ScanButton(busy: model.devBusy, scanned: model.dev != nil) { Task { await model.scanDev() } }.disabled(model.devMoving)
             }
             if let dev = model.dev {
                 if model.devBusy { Progress(text: (model.devProgress ?? "Reading git repositories…") + " You can clean when the scan is done.") }
@@ -351,7 +351,7 @@ struct DeveloperView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Text(!l.exists ? "Program missing" : l.running ? "Running" : "Idle").font(Typo.body(13))
                         .foregroundStyle(!l.exists ? Ink.neg : l.running ? Ink.deepSage : Ink.muted2)
-                    Button("Remove") { Task { await model.removeLaunchAgent(l) } }.buttonStyle(LinkButton())
+                    Button("Remove") { Task { await model.removeLaunchAgent(l) } }.buttonStyle(LinkButton()).disabled(model.busy != nil || model.devBusy)
                 }
             }
         }

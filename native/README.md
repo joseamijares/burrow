@@ -126,7 +126,9 @@ same keychain profile and the same secret names.
     how much it holds, with a button to empty it (`Trash.swift`). The preview
     lists everything in it, including what you put there yourself. Burrow then
     deletes exactly that list for good: anything that arrived or changed since
-    stays, and only things directly in your own `~/.Trash` can go.
+    stays, and only things directly in your own `~/.Trash` can go. Right before
+    each one goes it is read again in full, so an edit deep inside a folder or
+    another file with the same name keeps it.
 - **Never touched** (`Safety.swift`, tested):
   - iCloud Drive (`~/Library/Mobile Documents`), `~/Library/CloudStorage`,
     and anything macOS reports as synced with iCloud.

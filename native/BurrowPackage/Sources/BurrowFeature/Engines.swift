@@ -240,11 +240,16 @@ public enum Scanners {
     /// The folders programs are working in right now, with the program's name.
     static func workingFolders() async -> [(folder: String, program: String)]? {
         let r = await Shell.run("/usr/sbin/lsof", ["-a", "-d", "cwd", "-u", "\(getuid())", "-Fcn"], timeout: 30)
+        return parseWorking(r)
+    }
+
+    static func parseWorking(_ r: Shell.Result) -> [(folder: String, program: String)]? {
         var out: [(folder: String, program: String)] = [], program = ""
         for l in r.stdout.split(separator: "\n") {
             if l.hasPrefix("c") { program = String(l.dropFirst()) } else if l.hasPrefix("n/") { out.append((String(l.dropFirst()), program)) }
         }
-        return out.isEmpty ? nil : out   // Burrow itself is always in it, so empty means lsof failed
+        // Burrow itself is always in it, so empty means lsof failed. One that was stopped lists only some.
+        return out.isEmpty || r.timedOut ? nil : out
     }
 
     static func program(in folder: String, _ working: [(folder: String, program: String)]) -> String? {
@@ -252,11 +257,16 @@ public enum Scanners {
         return working.first { w in [folder, real, "/private" + real].contains { w.folder == $0 || w.folder.hasPrefix($0 + "/") } }?.program
     }
 
+    /// Whether a program is working there, or nobody could tell: nil when it may go, otherwise why not.
+    static func worktreeRefusal(_ worktree: String, working: [(folder: String, program: String)]?) -> String? {
+        guard let working else { return "Burrow couldn't check what is running in the worktree" }
+        return program(in: worktree, working).map { "\($0) is working in the worktree" }
+    }
+
     /// Asked again right before a build folder leaves a worktree: nil when it may go, otherwise why not.
     static func worktreeBuildRefusal(_ path: String, in worktree: String, working: [(folder: String, program: String)]?) async -> String? {
         guard path.hasPrefix(worktree + "/") else { return "not inside that worktree" }
-        guard let working else { return "Burrow couldn't check what is running in the worktree" }
-        if let p = program(in: worktree, working) { return "\(p) is working in the worktree" }
+        if let why = worktreeRefusal(worktree, working: working) { return why }
         let parent = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
         let tracked = await Shell.run("/usr/bin/env", ["git", "-C", parent, "ls-files", "--", ":(literal)\(name)"], timeout: 30)
         guard tracked.ok else { return "git couldn't check it" }

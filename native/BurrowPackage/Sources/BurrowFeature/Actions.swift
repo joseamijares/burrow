@@ -64,9 +64,15 @@ public struct PlannedPath: Codable, Hashable, Sendable {
     public var path: String
     public var size: Double
     public var modified: Double?   // seconds since 1970 when previewed; nil = don't compare
+    var marker: UInt64?            // everything in it when previewed (Trash.read); only emptying the Trash uses it
 
     public init(path: String, size: Double, modified: Double? = nil) {
         self.path = path; self.size = size; self.modified = modified
+    }
+
+    init(path: String, size: Double, modified: Double?, marker: UInt64?) {
+        self.init(path: path, size: size, modified: modified)
+        self.marker = marker
     }
 
     public static func now(_ path: String, size: Double) -> PlannedPath {

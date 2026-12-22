@@ -109,6 +109,11 @@ public final class BurrowModel {
     public var devProgress: String?
     /// `dev` holds only part of a scan. It's shown but never saved, so the next launch scans again.
     @ObservationIgnored var devPartial = false
+    /// Something on the Developer page is on its way to the Trash.
+    public private(set) var devMoving = false
+    @ObservationIgnored private var devScanWaiting = false
+    /// Tests put a stand-in here.
+    @ObservationIgnored var workingFolders: @Sendable () async -> [(folder: String, program: String)]? = { await Scanners.workingFolders() }
     /// What's in the Trash; nil until read, or when macOS won't let Burrow look.
     public internal(set) var trash: [TrashItem]?
     @ObservationIgnored var trashLook = 0
@@ -769,6 +774,7 @@ public final class BurrowModel {
     /// Nothing can be moved meanwhile: the scan may have measured it already and would list it again.
     public func scanDev() async {
         guard !devBusy else { return }
+        guard !devMoving else { devScanWaiting = true; return }
         devBusy = true
         defer { devBusy = false; devProgress = nil }
         let first = dev == nil || devPartial, read = readDev
@@ -797,12 +803,27 @@ public final class BurrowModel {
         }
         let end = await finished
         guard end.ok || first else { show("The developer scan stopped early, so the last list stays."); return }
-        let d = DevScan.parse(end.text)
+        var d = DevScan.parse(end.text)
+        // Login items can remove one while the scan runs.
+        d.launchAgents.removeAll { !FileManager.default.fileExists(atPath: $0.file) }
         dev = d
         devPartial = !end.ok
         if first { offer(d) } else { devSelected = d.suggestedBuilds }
         save()
         if !end.ok { show("The developer scan stopped early. Some folders may be missing.") }
+    }
+
+    /// After the answer, before anything moves: false when a scan started while the question was open.
+    /// Until `endMove`, a new scan waits, so it can't list what is being moved.
+    private func beginMove() -> Bool {
+        guard !devBusy else { show("A developer scan started while the question was open. Nothing was moved; try again when it's done."); return false }
+        devMoving = true
+        return true
+    }
+
+    private func endMove() {
+        devMoving = false
+        if devScanWaiting { devScanWaiting = false; Task { await scanDev() } }
     }
 
     static func progress(_ d: DevScan) -> String? {
@@ -818,12 +839,14 @@ public final class BurrowModel {
                                                       body: Self.devBody(worktrees: Set(items.compactMap(\.worktree)).count),
                                                       paths: items.map { $0.worktree == nil ? PlannedPath(path: $0.path, size: $0.bytes) : .now($0.path, size: $0.bytes) },
                                                       confirm: "Move to Trash")) else { return }
+        guard beginMove() else { return }
+        defer { endMove() }
         busy = "Moving to Trash…"
         let inside = Dictionary(items.compactMap { b in b.worktree.map { (b.path, $0) } }, uniquingKeysWith: { a, _ in a })
-        let working = inside.isEmpty ? nil : await Scanners.workingFolders()
+        let working = workingFolders
         let out = await ActionRunner.trash(ok, check: { path in
             guard let w = inside[path] else { return nil }
-            return await Scanners.worktreeBuildRefusal(path, in: w, working: working)
+            return await Scanners.worktreeBuildRefusal(path, in: w, working: await working())   // asked for each folder: a program can start meanwhile
         })
         busy = nil
         self.dev?.forget(out.moved)
@@ -849,6 +872,8 @@ public final class BurrowModel {
             guard let ok = await ask(Plan(kind: "worktree", title: "Prune missing worktree?", body: "The folder is already gone. This clears git's record of it.",
                                           paths: [PlannedPath(path: w.path, size: 0)], commands: ["git -C \(Shell.quote(w.repo)) worktree prune 2>&1"],
                                           confirm: "Prune", destructive: false)) else { return }
+            guard beginMove() else { return }
+            defer { endMove() }
             let r = await ActionRunner.run(ok)
             if r.ok { dev?.worktrees.removeAll { $0.path == w.path }; ActionRunner.record("worktree", freed: 0, note: "pruned " + (w.path as NSString).lastPathComponent) }
             show(r.ok ? "Pruned." : r.tail)
@@ -857,16 +882,21 @@ public final class BurrowModel {
             if (Int(dirty.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1) > 0 {
                 show("That worktree has uncommitted changes now. Commit or stash first."); return
             }
-            if let working = await Scanners.workingFolders(), let p = Scanners.program(in: w.path, working) {
-                show("\(p) is working in that worktree. Close it first."); return
-            }
+            if let why = Scanners.worktreeRefusal(w.path, working: await workingFolders()) { show("It stays: \(why)."); return }
             if let env = await ActionRunner.envFile(in: w.path) {
                 show("That worktree holds \(Paths.short(env)). Burrow never moves .env files; move it out first, or remove the worktree with git."); return
             }
             guard let ok = await ask(Plan(kind: "worktree", title: "Move this worktree to the Trash?",
                                           body: "Nothing in it is uncommitted. Its folder goes to the Trash (ignored files such as node_modules too; a worktree holding a .env file is skipped), then git forgets the worktree. The branch and its commits stay in the repository.",
                                           paths: [PlannedPath(path: w.path, size: w.bytes)], confirm: "Move to Trash")) else { return }
-            let out = await ActionRunner.trash(ok, history: (w.path as NSString).lastPathComponent)
+            guard beginMove() else { return }
+            defer { endMove() }
+            busy = "Moving to Trash…"
+            let working = workingFolders, path = w.path
+            let out = await ActionRunner.trash(ok, history: (w.path as NSString).lastPathComponent, check: { _ in
+                Scanners.worktreeRefusal(path, working: await working())
+            })
+            busy = nil
             if !out.moved.isEmpty {
                 _ = await Shell.sh("git -C \(Shell.quote(w.repo)) worktree prune 2>&1", timeout: 60)
                 dev?.worktrees.removeAll { $0.path == w.path }
@@ -901,6 +931,8 @@ public final class BurrowModel {
                                       paths: [PlannedPath(path: o.dir, size: o.bytes)],
                                       commands: ["/bin/bash \(Shell.quote(Paths.scripts.appendingPathComponent("trim-sessions.sh").path)) \(Shell.quote(o.dir)) \(Shell.quote(title))"],
                                       confirm: "Move to Trash")) else { return }
+        guard beginMove() else { return }
+        defer { endMove() }
         busy = "Moving transcripts…"
         let r = await ActionRunner.run(ok, freed: o.bytes)
         busy = nil

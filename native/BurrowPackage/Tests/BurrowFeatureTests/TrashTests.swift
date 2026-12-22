@@ -74,6 +74,81 @@ final class TrashTests: XCTestCase {
         XCTAssertEqual(try names(), [file.lastPathComponent])
     }
 
+    func testKeepsAnotherFileWithTheSameNameAndDate() async throws {
+        let m = BurrowModel(), file = bin.appendingPathComponent("it's \"odd\" $(x).txt"), other = dir.appendingPathComponent("other")
+        try Data(count: 1_000_000).write(to: other)
+        let date = try XCTUnwrap(fm.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: other.path)
+        async let done: Void = m.emptyTrash()
+        try await answer(m, true) { try self.fm.moveItem(at: file, to: self.dir.appendingPathComponent("put back")); try self.fm.moveItem(at: other, to: file) }
+        await done
+        XCTAssertEqual(try names(), [file.lastPathComponent])
+    }
+
+    func testKeepsAFolderEditedDeepInside() async throws {
+        let m = BurrowModel(), folder = bin.appendingPathComponent("old folder"), before = ActionRunner.modified(folder.path)
+        async let done: Void = m.emptyTrash()
+        try await answer(m, true) {
+            let h = try FileHandle(forWritingTo: folder.appendingPathComponent("inside/big"))
+            try h.write(contentsOf: Data("an edit".utf8)); try h.close()   // same size, same folder dates
+        }
+        await done
+        XCTAssertEqual(ActionRunner.modified(folder.path), before)
+        XCTAssertEqual(try names(), ["old folder"])
+    }
+
+    func testWhatCantBeReadIsLeftOutAndMeasuredAgain() async throws {
+        let m = BurrowModel(), inside = bin.appendingPathComponent("old folder/inside")
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: inside.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: inside.path) }
+        await m.refreshTrash()
+        XCTAssertNil(try XCTUnwrap(m.trash?.first { $0.path.hasSuffix("/old folder") }).marker)
+        async let done: Void = m.emptyTrash()
+        try await answer(m, true) {
+            XCTAssertEqual(m.pendingPlan?.paths.count, 2)
+            XCTAssertTrue(m.pendingPlan?.body.contains("couldn't read all of 1 other item, so it stays") ?? false, m.pendingPlan?.body ?? "")
+        }
+        await done
+        XCTAssertEqual(try names(), ["old folder"])
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: inside.path)
+        await m.refreshTrash()
+        XCTAssertGreaterThan(m.trashBytes, 2_900_000, "an unknown size isn't kept as zero")
+    }
+
+    func testMeasuresLikeDu() async throws {
+        let odd = bin.appendingPathComponent("two\nlines")
+        try fm.createDirectory(at: odd, withIntermediateDirectories: true)
+        try Data(count: 500_000).write(to: odd.appendingPathComponent("a"))
+        try fm.linkItem(at: odd.appendingPathComponent("a"), to: odd.appendingPathComponent("b"))
+        let du = await Shell.run("/usr/bin/du", ["-sk", odd.path])
+        let r = try XCTUnwrap(Trash.read(odd.path))
+        XCTAssertEqual((r.size / 1024).rounded(.up), Double(du.stdout.prefix { $0.isNumber }))
+        XCTAssertEqual(Trash.read(odd.path), r)
+    }
+
+    func testRefusesATrashThatIsALink() async throws {
+        let docs = dir.appendingPathComponent("docs"), link = dir.appendingPathComponent("linked")
+        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
+        try Data(count: 10).write(to: docs.appendingPathComponent("mine.txt"))
+        try fm.createSymbolicLink(at: link, withDestinationURL: docs)
+        Paths.trashOverride = link
+        let m = BurrowModel()
+        await m.emptyTrash()
+        XCTAssertNil(m.pendingPlan)
+        XCTAssertTrue(m.toast?.contains("a link to somewhere else") ?? false, m.toast ?? "")
+        XCTAssertNotNil(Trash.refusal(link.path + "/mine.txt"))
+
+        // It became a link while the question was open.
+        Paths.trashOverride = bin
+        async let done: Void = m.emptyTrash()
+        try await answer(m, true) {
+            try self.fm.moveItem(at: self.bin, to: self.dir.appendingPathComponent("bin2"))
+            try self.fm.createSymbolicLink(at: self.bin, withDestinationURL: self.dir.appendingPathComponent("bin2"))
+        }
+        await done
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: dir.appendingPathComponent("bin2").path).count, 3)
+    }
+
     func testRefusesAnythingNotDirectlyInTheTrash() async throws {
         let t = bin.path
         for p in [dir.appendingPathComponent("outside.txt").path, t, t + "/", t + "/..", t + "/.", t + "/old folder/inside", t + "/../outside.txt", "/"] {
@@ -103,9 +178,12 @@ final class TrashTests: XCTestCase {
         XCTAssertEqual(m.dev?.worktrees.count, 1)
         XCTAssertEqual(m.devProgress, "Measured 1 of 2 worktrees…")
         XCTAssertEqual(m.devSelected, [Self.root + "/w1/node_modules"])
-        m.devSelected = []                 // unticked while it's still scanning
-        await m.trashDev()
+        let attempt = Task { await m.trashDev() }   // with a folder still ticked
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertNil(m.pendingPlan, "nothing moves during a scan")
+        m.answer(false)                    // so the test ends even if it did ask
+        await attempt.value
+        m.devSelected = []                 // unticked while it's still scanning
         open.yield()
         await done
         XCTAssertEqual(m.dev?.worktrees.count, 2)

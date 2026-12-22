@@ -14,6 +14,7 @@ final class WorktreeBuildTests: XCTestCase {
         defer { free(tmp) }
         home = URL(fileURLWithPath: String(cString: tmp)).appendingPathComponent("burrow-trees-\(UUID().uuidString)")
         Paths.supportOverride = home.appendingPathComponent("support")
+        Paths.trashOverride = home.appendingPathComponent("bin")
         ActionRunner.mover = { try FileManager.default.removeItem(at: $0) }   // keep the real Trash clean
         try await sh("""
         mkdir -p Projects/site elsewhere && cd Projects/site && git init -q . && git config user.email t@example.com && git config user.name T
@@ -30,7 +31,7 @@ final class WorktreeBuildTests: XCTestCase {
         """)
     }
 
-    override func tearDown() async throws { Paths.supportOverride = nil; try? FileManager.default.removeItem(at: home) }
+    override func tearDown() async throws { Paths.supportOverride = nil; Paths.trashOverride = nil; try? FileManager.default.removeItem(at: home) }
 
     @discardableResult func sh(_ s: String) async throws -> String {
         let r = await Shell.sh("set -e; cd \(Shell.quote(home.deletingLastPathComponent().path)); mkdir -p \(home.lastPathComponent); cd \(home.lastPathComponent); \(s)")
@@ -89,6 +90,77 @@ final class WorktreeBuildTests: XCTestCase {
         XCTAssertEqual(model.dev?.worktreeBuilds.map(\.worktree.branch), ["busy"])
         XCTAssertTrue(model.toast?.contains("sleep is working in the worktree") ?? false, model.toast ?? "")
     }
+
+    func testAsksWhatIsRunningBeforeEachFolder() async throws {
+        let model = BurrowModel()
+        model.dev = try await scan()
+        model.devSelected = Set(model.dev!.buildFolders.filter { $0.worktree == tree("old").path }.map(\.path))
+        XCTAssertEqual(model.devSelected.count, 2)
+        let asked = Counter(), folder = tree("old").path
+        model.workingFolders = { await asked.next() == 1 ? [("/", "Burrow")] : [(folder, "node")] }   // starts after the first one
+        let run = Task { await model.trashDev() }
+        try await answer(model)
+        await run.value
+        XCTAssertEqual(model.dev?.buildFolders.filter { $0.worktree == folder }.count, 1)
+        XCTAssertTrue(model.toast?.contains("node is working in the worktree") ?? false, model.toast ?? "")
+    }
+
+    func testAWorktreeStaysWhenNobodyCanTellWhatIsRunning() async throws {
+        try await sh("cd elsewhere/old && git checkout -q . && rm -rf new.js build/big && git status --porcelain > ../../left && test ! -s ../../left")
+        let model = BurrowModel()
+        model.dev = try await scan()
+        let w = try XCTUnwrap(model.dev?.worktrees.first { $0.branch == "old" })
+        model.workingFolders = { nil }
+        await model.removeWorktree(w)
+        XCTAssertNil(model.pendingPlan)
+        XCTAssertTrue(model.toast?.contains("couldn't check what is running") ?? false, model.toast ?? "")
+        // Fine when asked, and a program started while the question was open.
+        let asked = Counter()
+        model.workingFolders = { await asked.next() == 1 ? [("/", "Burrow")] : [(w.path, "node")] }
+        let run = Task { await model.removeWorktree(w) }
+        try await answer(model)
+        await run.value
+        XCTAssertTrue(FileManager.default.fileExists(atPath: w.path + "/app.js"))
+        XCTAssertEqual(model.dev?.worktrees.count, 2)
+
+        XCTAssertEqual(Scanners.parseWorking(.init(code: 1, stdout: "p1\ncnode\nn/a\n", stderr: ""))?.count, 1)
+        XCTAssertNil(Scanners.parseWorking(.init(code: 0, stdout: "p1\ncnode\nn/a\n", stderr: "", timedOut: true)), "only part of the list")
+        XCTAssertNil(Scanners.parseWorking(.init(code: 1, stdout: "", stderr: "")))
+    }
+
+    func testScansAndMovesNeverOverlap() async throws {
+        let model = BurrowModel(), found = try await scan(), folder = tree("old").path
+        model.dev = found
+        model.devSelected = Set(found.buildFolders.filter { $0.worktree == folder }.map(\.path))
+        let (gate, open) = AsyncStream.makeStream(of: Void.self), scans = Counter()
+        model.readDev = { _ in _ = await scans.next(); for await _ in gate { break }; return ("", false) }
+
+        // A scan starts while the question is open: nothing moves.
+        let first = Task { await model.trashDev() }
+        for _ in 0..<200 where model.pendingPlan == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let scanning = Task { await model.scanDev() }
+        while !model.devBusy { await Task.yield() }
+        try await answer(model)
+        await first.value
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder + "/node_modules"))
+        XCTAssertTrue(model.toast?.contains("Nothing was moved") ?? false, model.toast ?? "")
+        open.yield()
+        await scanning.value
+
+        // A scan asked for during a move starts after it.
+        model.workingFolders = { await model.scanDev(); return await model.devBusy ? nil : [("/", "Burrow")] }
+        let second = Task { await model.trashDev() }
+        try await answer(model)
+        await second.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/node_modules"))
+        for _ in 0..<200 where !model.devBusy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.devBusy, "the scan that waited")
+        open.yield()
+        let ran = await scans.count
+        XCTAssertEqual(ran, 2)
+    }
+
+    actor Counter { var count = 0; func next() -> Int { count += 1; return count } }
 
     func testRefusesWhatGitTracksNowOrCannotCheck() async throws {
         let w = tree("old").path, nm = w + "/node_modules"
