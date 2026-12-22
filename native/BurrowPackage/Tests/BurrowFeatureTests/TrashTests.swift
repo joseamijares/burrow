@@ -114,6 +114,44 @@ final class TrashTests: XCTestCase {
         XCTAssertNil(m.devProgress)
     }
 
+    func testANewerFolderTakesTheTicksBack() async throws {
+        let m = BurrowModel(), w = Self.root + "/w1", now = Int(Date().timeIntervalSince1970)
+        let lines = ["N\t1", Self.worktree(1), "B\t\(w)\t\(w)/node_modules\t1000\t20480", "B\t\(w)\t\(w)/.next\t\(now)\t20480"]
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        m.readDev = { line in
+            for l in lines.dropLast() { line(l); try? await Task.sleep(for: .milliseconds(450)) }
+            for await _ in gate { break }
+            line(lines[3])
+            return (lines.joined(separator: "\n"), true)
+        }
+        async let done: Void = m.scanDev()
+        for _ in 0..<500 where m.devSelected.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(m.devSelected, [w + "/node_modules"])
+        open.yield()
+        await done
+        XCTAssertEqual(m.dev?.buildFolders.count, 2)
+        XCTAssertEqual(m.devSelected, [], "the worktree was used today")
+    }
+
+    func testAPartialScanIsNeverSaved() async throws {
+        func saved() throws -> DevScan? { try JSONDecoder().decode(SavedState.self, from: Data(contentsOf: Paths.state)).dev }
+        try fm.createDirectory(at: Paths.appSupport, withIntermediateDirectories: true)
+        let m = BurrowModel()
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        m.readDev = { line in line(Self.worktree(1)); for await _ in gate { break }; return (Self.worktree(1), false) }
+        async let done: Void = m.scanDev()
+        for _ in 0..<500 where m.dev == nil { try await Task.sleep(for: .milliseconds(10)) }
+        m.save()                            // another scan finishing meanwhile saves too
+        XCTAssertNil(try saved())
+        open.yield()
+        await done
+        XCTAssertEqual(m.dev?.worktrees.count, 1, "shown")
+        XCTAssertNil(try saved(), "cut short, so the next launch scans again")
+        m.readDev = { _ in (Self.worktree(1) + "\n" + Self.worktree(2), true) }
+        await m.scanDev()
+        XCTAssertEqual(try saved()?.worktrees.count, 2)
+    }
+
     func testLaterScanKeepsTheListUntilItsDone() async throws {
         let m = BurrowModel()
         m.dev = DevScan.parse(Self.worktree(9))

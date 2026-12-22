@@ -107,6 +107,8 @@ public final class BurrowModel {
     public var devSelected: Set<String> = []
     /// What the running developer scan has done so far.
     public var devProgress: String?
+    /// `dev` holds only part of a scan. It's shown but never saved, so the next launch scans again.
+    @ObservationIgnored var devPartial = false
     /// What's in the Trash; nil until read, or when macOS won't let Burrow look.
     public internal(set) var trash: [TrashItem]?
     @ObservationIgnored var trashLook = 0
@@ -211,7 +213,7 @@ public final class BurrowModel {
     }
 
     func save() {
-        let s = SavedState(scan: scan, apps: apps, tools: tools, old: old, dev: dev, when: when, moleLatest: moleLatest, moleCheckedAt: moleCheckedAt, optimize: optimize, startup: startup)
+        let s = SavedState(scan: scan, apps: apps, tools: tools, old: old, dev: devPartial ? nil : dev, when: when, moleLatest: moleLatest, moleCheckedAt: moleCheckedAt, optimize: optimize, startup: startup)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Paths.state, options: .atomic) }
     }
 
@@ -769,10 +771,19 @@ public final class BurrowModel {
         guard !devBusy else { return }
         devBusy = true
         defer { devBusy = false; devProgress = nil }
-        let first = dev == nil, read = readDev
+        let first = dev == nil || devPartial, read = readDev
+        if first { devSelected = [] }
         let (lines, feed) = AsyncStream.makeStream(of: String.self)
         async let finished = { let r = await read { feed.yield($0) }; feed.finish(); return r }()
         var text = "", shown = Date.distantPast, offered: Set<String> = []
+        // Ticks what turned out to be idle, once: what you untick meanwhile stays unticked. A newer
+        // folder found later in the same worktree takes that worktree's ticks back.
+        func offer(_ d: DevScan) {
+            let now = d.suggestedBuilds
+            devSelected.subtract(offered.subtracting(now))
+            devSelected.formUnion(now.subtracting(offered))
+            offered.formUnion(now)
+        }
         for await l in lines {
             text += l + "\n"
             guard -shown.timeIntervalSinceNow > 0.4 else { continue }
@@ -780,22 +791,23 @@ public final class BurrowModel {
             let d = DevScan.parse(text)
             devProgress = Self.progress(d)
             guard first else { continue }
+            devPartial = true
             dev = d
-            devSelected.formUnion(d.suggestedBuilds.subtracting(offered))   // what you untick meanwhile stays unticked
-            offered.formUnion(d.suggestedBuilds)
+            offer(d)
         }
         let end = await finished
         guard end.ok || first else { show("The developer scan stopped early, so the last list stays."); return }
         let d = DevScan.parse(end.text)
         dev = d
-        devSelected = first ? devSelected.union(d.suggestedBuilds.subtracting(offered)) : d.suggestedBuilds
+        devPartial = !end.ok
+        if first { offer(d) } else { devSelected = d.suggestedBuilds }
         save()
         if !end.ok { show("The developer scan stopped early. Some folders may be missing.") }
     }
 
     static func progress(_ d: DevScan) -> String? {
         guard let n = d.expected, n > 0 else { return nil }
-        return d.worktrees.count < n ? "Measured \(d.worktrees.count) of \(Fmt.plural(n, "worktree"))…" : "Measured \(Fmt.plural(n, "worktree")). Looking at other build folders…"
+        return d.worktrees.count < n ? "Measured \(d.worktrees.count) of \(Fmt.plural(n, "worktree"))…" : "Measured \(Fmt.plural(n, "worktree")). Looking at other build folders and coding agents…"
     }
 
     public func trashDev() async {
