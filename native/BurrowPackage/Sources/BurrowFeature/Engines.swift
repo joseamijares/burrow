@@ -1,6 +1,27 @@
 import AppKit
 import Foundation
 
+/// One clean at a time: Burrow's and the weekly one both swap Mole's whitelist. The weekly script
+/// takes the same lock with /usr/bin/lockf. macOS drops it when its holder quits, even in a crash.
+final class CleanLock: @unchecked Sendable {
+    private var fd: Int32
+    private init(_ fd: Int32) { self.fd = fd }
+
+    static func take() throws -> CleanLock {
+        try? FileManager.default.createDirectory(at: Paths.appSupport, withIntermediateDirectories: true)
+        let fd = open(Paths.cleanLock.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Mole.Refusal(why: "Burrow couldn't write to its own folder, so nothing was changed. \(String(cString: strerror(errno)))") }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            throw Mole.Refusal(why: "Another clean is running. Try again when it's done.")
+        }
+        return CleanLock(fd)
+    }
+
+    func release() { if fd >= 0 { close(fd); fd = -1 } }
+    deinit { release() }
+}
+
 /// Mole, run as a separate program (the user's installed `mo`; Burrow doesn't bundle it).
 public enum Mole {
     public static func executable() async -> String? {
@@ -30,41 +51,86 @@ public enum Mole {
         MoleStatus.parse((await Shell.sh("mo status --json 2>/dev/null", timeout: 30)).stdout)
     }
 
+    /// Why Burrow didn't start Mole, or can't trust what it said. Nothing was cleaned.
+    struct Refusal: LocalizedError, Equatable {
+        var why: String
+        var errorDescription: String? { why }
+    }
+
     /// The dry run. Deletes nothing; Mole writes the plan to ~/.config/mole/clean-list.txt.
-    /// `progress` gets Mole's "➤ section" lines.
-    public static func dryRun(progress: @escaping @Sendable (String) -> Void) async -> CleanScan {
-        _ = await Shell.sh("mo clean --dry-run 2>&1", timeout: 900) { line in
+    /// `progress` gets Mole's "➤ section" lines. Throws when Mole didn't finish or didn't
+    /// write a new list, so an old list never passes for a fresh one.
+    static func dryRun(command: String = "mo clean --dry-run 2>&1", progress: @escaping @Sendable (String) -> Void) async throws -> CleanScan {
+        let started = Date()
+        let r = await Shell.sh(command, timeout: 900) { line in
             let t = Fmt.stripANSI(line).trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("➤") { progress(String(t.dropFirst()).trimmingCharacters(in: .whitespaces)) }
         }
-        let text = (try? String(contentsOf: Paths.cleanList, encoding: .utf8)) ?? ""
-        return CleanScan.parse(text)
+        guard r.ok else { throw Refusal(why: r.timedOut ? "Mole's check took over 15 minutes and was stopped." : "Mole's check stopped with an error (\(r.code)). \(r.tail)") }
+        guard let written = ActionRunner.modified(Paths.cleanList.path), written >= started.timeIntervalSince1970 - 1,
+              let data = try? Data(contentsOf: Paths.cleanList) else { throw Refusal(why: "Mole's check finished but didn't write its list.") }
+        var scan = CleanScan.parse(String(decoding: data, as: UTF8.self))
+        scan.steps = CleanStep.parse(r.stdout)
+        return scan
     }
 
     /// The real clean, for an approved plan. Burrow writes a temporary whitelist for
     /// this run: your whitelist (or, if you have none, Mole's own defaults, which a
-    /// whitelist file would otherwise switch off), the paths you unticked, the
-    /// cloud folders Burrow never cleans, and the Trash unless you ticked it. The original is journaled first and put back
+    /// whitelist file would otherwise switch off), the paths you unticked, the places
+    /// Burrow never touches, and the Trash unless you ticked it. The original is journaled first and put back
     /// after, and on the next launch if Burrow was quit mid-run (`restoreWhitelistIfInterrupted`).
-    public static func clean(_ approved: Approved, keep: [String], emptyTrash: Bool) async -> (result: Shell.Result, freed: Double) {
-        let fm = FileManager.default
-        let had = fm.fileExists(atPath: Paths.whitelist.path)
-        let original = had ? ((try? String(contentsOf: Paths.whitelist, encoding: .utf8)) ?? "") : ""
-        let journal = try? JSONSerialization.data(withJSONObject: ["had": had, "orig": original])
-        try? fm.createDirectory(at: Paths.appSupport, withIntermediateDirectories: true)
-        try? journal?.write(to: Paths.whitelistJournal)
-        try? fm.createDirectory(at: Paths.moleConfig, withIntermediateDirectories: true)
-        try? temporaryWhitelist(original: had ? original : nil, keep: keep, emptyTrash: emptyTrash).write(to: Paths.whitelist, atomically: true, encoding: .utf8)
+    /// Mole starts only once that whitelist is on disk and reads back the same; otherwise this throws.
+    static func clean(_ approved: Approved, keep: [String], emptyTrash: Bool) async throws -> (result: Shell.Result, freed: Double) {
+        if let bad = keep.first(where: { !canKeep($0) }) {
+            throw Refusal(why: "Mole can't keep \(Paths.short(bad)) because of its name, so nothing was cleaned.")
+        }
+        let lock = try CleanLock.take()
+        defer { lock.release() }
+        try recoverWhitelist()
+        let original = try readWhitelist()
+        try write(JSONSerialization.data(withJSONObject: ["had": original != nil, "data": (original ?? Data()).base64EncodedString()]),
+                  to: Paths.whitelistJournal, what: "a copy of your keep list")
+        do {
+            try write(temporaryWhitelist(original: original, keep: keep, emptyTrash: emptyTrash), to: Paths.whitelist, what: "the list of what to keep")
+        } catch {
+            restoreWhitelist(original)
+            throw error
+        }
         let before = freeBytes(), started = Date()
         let result = await ActionRunner.run(approved, timeout: 30 * 60)
         let after = freeBytes()
-        restoreWhitelist(had: had, original: original)
+        restoreWhitelist(original)
         var freed = loggedFreed(since: started)
         if freed == nil, let m = Fmt.stripANSI(result.stdout).firstMatch(of: /Space freed:\s*([\d.]+\s*[KMGT]?B)/.ignoresCase()) {
             freed = Fmt.parseSize(String(m.1))
         }
         // The disk's own change is a fair stand-in only when Mole finished.
         return (result, freed ?? (result.ok ? max(0, after - before) : 0))
+    }
+
+    /// Mole skips whitelist lines like these, so the item would be deleted anyway.
+    static func canKeep(_ path: String) -> Bool {
+        path.hasPrefix("/") && !path.contains("..") && !path.contains("//") && !path.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
+    }
+
+    /// Writes a file and reads it back. A linked file (dotfiles) is written where it really is.
+    private static func write(_ data: Data, to url: URL, what: String) throws {
+        let real = url.resolvingSymlinksInPath()
+        do {
+            try FileManager.default.createDirectory(at: real.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: real, options: .atomic)
+            guard try Data(contentsOf: url) == data else { throw CocoaError(.fileWriteUnknown) }
+        } catch {
+            throw Refusal(why: "Burrow couldn't save \(what), so nothing was changed. \(error.localizedDescription)")
+        }
+    }
+
+    /// Your whitelist, byte for byte; nil when you have none. A file that can't be read is an error, not "none".
+    private static func readWhitelist() throws -> Data? {
+        guard FileManager.default.fileExists(atPath: Paths.whitelist.path) else { return nil }
+        do { return try Data(contentsOf: Paths.whitelist) } catch {
+            throw Refusal(why: "Burrow couldn't read Mole's keep list (\(Paths.short(Paths.whitelist.path))), so nothing was changed. \(error.localizedDescription)")
+        }
     }
 
     /// Cloud folders: deleting there deletes on every device.
@@ -80,14 +146,17 @@ public enum Mole {
     }
 
     /// The Trash is kept even when the preview didn't list it: something may have been moved there since.
-    static func temporaryWhitelist(original: String?, keep: [String], emptyTrash: Bool = false) -> String {
-        var text = original ?? (defaultWhitelist().joined(separator: "\n") + "\n")
-        if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-        text += "# Burrow, this run only\n"
+    static func temporaryWhitelist(original: Data?, keep: [String], emptyTrash: Bool = false) -> Data {
+        var data = original ?? Data((defaultWhitelist().joined(separator: "\n") + "\n").utf8)
+        if let last = data.last, last != 10 { data.append(10) }
         let trash = emptyTrash ? [] : ["\(Paths.home)/.Trash", "\(Paths.home)/.Trash/*"]
-        text += (keep.map(whitelistEntry).flatMap { [$0, $0 + "/*"] } + trash + cloudRoots).joined(separator: "\n") + "\n"
-        return text
+        let lines = [thisRunOnly] + keep.map(whitelistEntry).flatMap { [$0, $0 + "/*"] } + trash + cloudRoots + Guard.whitelistPatterns()
+        data.append(Data((lines.joined(separator: "\n") + "\n").utf8))
+        return data
     }
+
+    /// Marks a temporary whitelist. Without it, the file is yours and is never overwritten by a recovery.
+    static let thisRunOnly = "# Burrow, this run only"
 
     /// DEFAULT_WHITELIST_PATTERNS from Mole's base.sh, with its variables filled in.
     static func defaultPatterns(in text: String, home: String) -> [String] {
@@ -120,26 +189,82 @@ public enum Mole {
         return fallback
     }
 
-    static func restoreWhitelist(had: Bool, original: String) {
-        if had { try? original.write(to: Paths.whitelist, atomically: true, encoding: .utf8) } else { try? FileManager.default.removeItem(at: Paths.whitelist) }
-        try? FileManager.default.removeItem(at: Paths.whitelistJournal)
+    /// What Burrow 0.3.0's weekly clean added, without a mark: how to tell its leftover list from yours.
+    private static var oldWeeklyLines: Data {
+        let h = Paths.home
+        return Data("\(h)/.Trash\n\(h)/.Trash/*\n\(h)/Library/CloudStorage\n\(h)/Library/CloudStorage/*\n\(h)/Library/Mobile Documents*\n".utf8)
     }
 
-    public static func restoreWhitelistIfInterrupted() {
-        guard let data = try? Data(contentsOf: Paths.whitelistJournal),
-              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        restoreWhitelist(had: o["had"] as? Bool ?? false, original: o["orig"] as? String ?? "")
+    /// Puts your whitelist back. The copy is kept if that fails, for the next try.
+    @discardableResult
+    static func restoreWhitelist(_ original: Data?) -> Bool {
+        do {
+            if let original { try write(original, to: Paths.whitelist, what: "your keep list") }
+            else {
+                let real = Paths.whitelist.resolvingSymlinksInPath()
+                if FileManager.default.fileExists(atPath: real.path) { try FileManager.default.removeItem(at: real) }
+            }
+            try FileManager.default.removeItem(at: Paths.whitelistJournal)
+            return true
+        } catch { return false }
+    }
+
+    /// Your whitelist is still the temporary one: putting it back failed.
+    static var whitelistNeedsRestoring: Bool { FileManager.default.fileExists(atPath: Paths.whitelistJournal.path) }
+
+    /// Finishes what an interrupted clean (Burrow's or the weekly one) left. Call with the lock held.
+    private static func recoverWhitelist() throws {
+        let fm = FileManager.default
+        let now = try readWhitelist()
+        let temporary = now.map { $0.range(of: Data(thisRunOnly.utf8)) != nil } ?? false
+        if fm.fileExists(atPath: Paths.whitelistJournal.path) {
+            guard let o = try? JSONSerialization.jsonObject(with: Data(contentsOf: Paths.whitelistJournal)) as? [String: Any], let had = o["had"] as? Bool else {
+                // Written in one go, so a damaged one means the clean never started; keep it if the whitelist says otherwise.
+                if temporary { throw Refusal(why: "Burrow's copy of your keep list is damaged, so nothing was changed. See \(Paths.short(Paths.whitelistJournal.path)).") }
+                try? fm.removeItem(at: Paths.whitelistJournal)
+                return
+            }
+            // "orig" is how Burrow 0.3.0 and earlier wrote it.
+            let original = had ? (o["data"] as? String).flatMap { Data(base64Encoded: $0) } ?? (o["orig"] as? String).map { Data($0.utf8) } : nil
+            guard original != nil || !had else { throw Refusal(why: "Burrow's copy of your keep list is damaged, so nothing was changed. See \(Paths.short(Paths.whitelistJournal.path)).") }
+            if temporary || (now == nil && had) {
+                guard restoreWhitelist(original) else { throw Refusal(why: "Burrow couldn't put your keep list back after an interrupted clean, so nothing was changed.") }
+            } else { try? fm.removeItem(at: Paths.whitelistJournal) }
+        }
+        if fm.fileExists(atPath: Paths.weeklyBackup.path) || fm.fileExists(atPath: Paths.weeklyHadNone.path) {
+            let backup = try? Data(contentsOf: Paths.weeklyBackup)
+            if temporary || (backup != nil && now == backup! + oldWeeklyLines) || (now == nil && backup != nil) {
+                guard backup != nil || fm.fileExists(atPath: Paths.weeklyHadNone.path) else { throw Refusal(why: "Burrow couldn't read the weekly clean's copy of your keep list, so nothing was changed.") }
+                if let backup { try write(backup, to: Paths.whitelist, what: "your keep list") }
+                else { try fm.removeItem(at: Paths.whitelist.resolvingSymlinksInPath()) }
+            }
+            else if backup != nil {   // the whitelist is yours; the copy may still be worth having
+                let aside = Paths.weeklyBackup.appendingPathExtension("old")
+                try? fm.removeItem(at: aside)
+                try? fm.moveItem(at: Paths.weeklyBackup, to: aside)
+            }
+            try? fm.removeItem(at: Paths.weeklyBackup)
+            try? fm.removeItem(at: Paths.weeklyHadNone)
+        }
+    }
+
+    static func restoreWhitelistIfInterrupted() {
+        guard let lock = try? CleanLock.take() else { return }   // the weekly clean is running and puts it back itself
+        defer { lock.release() }
+        try? recoverWhitelist()
     }
 
     /// Adds paths to Mole's whitelist for good ("Always keep unticked"). A new whitelist starts
     /// from Mole's own defaults, which stop applying once the file exists.
-    public static func keepForever(_ paths: [String]) {
-        let paths = paths.map(whitelistEntry)
-        var text = (try? String(contentsOf: Paths.whitelist, encoding: .utf8)) ?? defaultWhitelist().joined(separator: "\n")
-        if !text.isEmpty && !text.hasSuffix("\n") { text += "\n" }
-        text += paths.joined(separator: "\n") + "\n"
-        try? FileManager.default.createDirectory(at: Paths.moleConfig, withIntermediateDirectories: true)
-        try? text.write(to: Paths.whitelist, atomically: true, encoding: .utf8)
+    static func keepForever(_ paths: [String]) throws {
+        if let bad = paths.first(where: { !canKeep($0) }) { throw Refusal(why: "Mole can't keep \(Paths.short(bad)) because of its name.") }
+        let lock = try CleanLock.take()
+        defer { lock.release() }
+        try recoverWhitelist()
+        var data = try readWhitelist() ?? Data(defaultWhitelist().joined(separator: "\n").utf8)
+        if let last = data.last, last != 10 { data.append(10) }
+        data.append(Data((paths.map(whitelistEntry).joined(separator: "\n") + "\n").utf8))
+        try write(data, to: Paths.whitelist, what: "Mole's keep list")
     }
 
     /// What Mole logged for a clean that ended after `start` (its log has whole seconds), not an earlier run's figure.
@@ -261,6 +386,21 @@ public enum Scanners {
     static func worktreeRefusal(_ worktree: String, working: [(folder: String, program: String)]?) -> String? {
         guard let working else { return "Burrow couldn't check what is running in the worktree" }
         return program(in: worktree, working).map { "\($0) is working in the worktree" }
+    }
+
+    /// nil when removing the worktree loses no work: nothing uncommitted, and its commits are also on a
+    /// branch, tag or remote. When git can't answer, it stays.
+    static func worktreeGitRefusal(_ worktree: String) async -> String? {
+        func git(_ args: String...) async -> Shell.Result { await Shell.run("/usr/bin/env", ["git", "-C", worktree] + args, timeout: 60) }
+        let status = await git("--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+        guard status.ok else { return "git couldn't check it for uncommitted changes" }
+        guard status.stdout.isEmpty else { return "it has uncommitted changes. Commit or stash them first" }
+        let lock = await git("rev-parse", "--path-format=absolute", "--git-path", "locked")
+        guard lock.ok else { return "git couldn't check it" }
+        if FileManager.default.fileExists(atPath: lock.stdout.trimmingCharacters(in: .newlines)) { return "it's locked. Run git worktree unlock first if it can go" }
+        let only = await git("rev-list", "--max-count=1", "HEAD", "--not", "--branches", "--tags", "--remotes")
+        guard only.ok else { return "git couldn't check its commits" }
+        return only.stdout.isEmpty ? nil : "it has commits that are on no branch. Run git switch -c <name> in it first, so they aren't lost"
     }
 
     /// Asked again right before a build folder leaves a worktree: nil when it may go, otherwise why not.

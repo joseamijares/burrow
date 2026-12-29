@@ -9,11 +9,19 @@ public enum Paths {
     /// Tests point this at a temporary folder, so they never write to the real history.
     nonisolated(unsafe) static var supportOverride: URL?
     public static var appSupport: URL { supportOverride ?? URL(fileURLWithPath: home).appendingPathComponent("Library/Application Support/Burrow") }
-    public static var scripts: URL { appSupport.appendingPathComponent("scripts") }
+    /// The bundled scripts, run from inside the signed app. A copy in a folder other programs can
+    /// change would let them run their own commands with Burrow's Full Disk Access.
+    public static var scripts: URL {
+        Bundle.module.url(forResource: "Scripts", withExtension: nil) ?? Bundle.module.bundleURL.appendingPathComponent("Scripts")
+    }
     public static var logs: URL { appSupport.appendingPathComponent("logs") }
     public static var state: URL { appSupport.appendingPathComponent("native-state.json") }
     public static var history: URL { appSupport.appendingPathComponent("history.jsonl") }
     public static var whitelistJournal: URL { appSupport.appendingPathComponent("whitelist.restore.json") }
+    public static var cleanLock: URL { appSupport.appendingPathComponent("clean.lock") }
+    /// What weekly-clean.sh leaves while it runs: your whitelist, or a note that you had none.
+    public static var weeklyBackup: URL { appSupport.appendingPathComponent("whitelist.weekly.bak") }
+    public static var weeklyHadNone: URL { appSupport.appendingPathComponent("whitelist.weekly.none") }
     public static var sweepPending: URL { appSupport.appendingPathComponent("sweep-pending") }
     nonisolated(unsafe) static var moleConfigOverride: URL?
     public static var moleConfig: URL { moleConfigOverride ?? URL(fileURLWithPath: home).appendingPathComponent(".config/mole") }
@@ -29,18 +37,8 @@ public enum Paths {
         path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
-    /// Copies the bundled scripts to the support folder, where launch agents and
-    /// `Shell.script` run them from (a stable path, whatever the app is called or moved to).
-    public static func installScripts() throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: scripts, withIntermediateDirectories: true)
-        try fm.createDirectory(at: logs, withIntermediateDirectories: true)
-        guard let src = Bundle.module.url(forResource: "Scripts", withExtension: nil) else { return }
-        for name in try fm.contentsOfDirectory(atPath: src.path) where name.hasSuffix(".sh") || name.hasSuffix(".applescript") {
-            let data = try Data(contentsOf: src.appendingPathComponent(name))
-            let dest = scripts.appendingPathComponent(name)
-            if (try? Data(contentsOf: dest)) != data { try data.write(to: dest, options: .atomic) }
-        }
+    public static func makeFolders() throws {
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
     }
 }
 

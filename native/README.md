@@ -114,9 +114,10 @@ same keychain profile and the same secret names.
   - Caches are the exception: Mole deletes those, and apps rebuild them.
   - Tools are also removed for good, because their own uninstaller (`brew`,
     `npm`, …) does the removing. The preview says so.
-  - A worktree is moved to the Trash and then `git worktree prune` runs, and
-    only if nothing in it is uncommitted at that moment. One a program is
-    working in stays.
+  - A worktree is moved to the Trash, and then git forgets that one, only if
+    at that moment nothing in it is uncommitted and its commits are also on a
+    branch, tag or remote. If git can't answer, or a program is working in it,
+    it stays. A folder taken back out of the Trash is files, not a worktree.
   - Build folders inside a worktree can go on their own; the code, the branch
     and uncommitted changes stay. Right before each one moves, Burrow checks
     that git ignores it, that git tracks nothing in it, and that no program is
@@ -154,14 +155,22 @@ same keychain profile and the same secret names.
     so the Trash starts unticked. Mole lists each thing in it, but keeping one
     keeps them all, so Burrow shows the Trash as one row.
   - Each clean runs with a temporary whitelist: the paths you unticked, the
-    Trash unless you ticked it (even if it was empty at the preview), and the
-    cloud folders (`~/Library/CloudStorage`, `~/Library/Mobile Documents`). Mole's own project-cache scan looks inside those.
+    Trash unless you ticked it (even if it was empty at the preview), and every
+    place Burrow never touches (`Guard.neverInsideHome`: cloud folders, Mail,
+    Messages, Photos, keys…), because Mole can clean things its preview missed.
+    Mole starts only once that whitelist is on disk and reads back the same.
+  - Mole's preview file leaves out what it asks other tools to clean (npm, uv,
+    Docker, Homebrew…). Burrow reads those from the preview's output and lists
+    them under "Also cleaned by other tools". Docker and Homebrew can be
+    unticked; for the others only the tool knows where its cache is.
   - Any whitelist file switches off Mole's built-in defaults. So when you
     have no whitelist of your own, the temporary one starts from those
     defaults (read from Mole's `lib/core/base.sh`). The weekly clean's
     script does the same.
   - The temporary whitelist is journaled to `whitelist.restore.json` and put
     back after the run, or on the next launch if Burrow was quit mid-clean.
+    The weekly clean keeps its own copy and does the same. They take turns:
+    both hold `clean.lock` while they run (the script with `/usr/bin/lockf`).
   - A worktree or folder holding a `.env` file is skipped, not moved to the
     Trash. Examples, and anything under `node_modules`, don't count.
   - `mo uninstall --with-data` keeps Group Containers, which apps from one
@@ -186,7 +195,7 @@ same keychain profile and the same secret names.
 | ↳ `Engines.swift` | Mole (dry run, clean with the temporary whitelist, apps, leftovers, Homebrew cask cleanup), the scanners, and the Full Disk Access check |
 | ↳ `Safety.swift`, `Actions.swift` | The never-touch rules, `Plan`/`Approved`, `ActionRunner`, History |
 | ↳ `Schedule.swift` | Routines as launch agents (`com.jamak.burrow.*`) |
-| ↳ `Scripts/` | The prototype's bash scripts, copied to `~/Library/Application Support/Burrow/scripts` on launch |
+| ↳ `Scripts/` | The prototype's bash scripts, run from inside the signed app, so no other program can change what runs with Burrow's Full Disk Access |
 | ↳ `Fonts/` | Schibsted Grotesk and JetBrains Mono (SIL OFL) |
 | ↳ `Theme.swift` | The Paper tokens |
 | ↳ views | `RootView`, `OverviewClean`, `AppsToolsFiles`, `MonitorSchedule`, `MenuBarPanel` |

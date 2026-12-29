@@ -1,6 +1,6 @@
 #!/bin/bash
 D="$HOME/Library/Application Support/Burrow"
-out=$(/bin/bash "$D/scripts/netcheck.sh")
+out=$(/bin/bash "$(dirname "$0")/netcheck.sh")
 gw=$(printf '%s\n' "$out" | awk -F'\t' '$1=="gw"{print $3}')
 net=$(printf '%s\n' "$out" | awk -F'\t' '$1=="net"{print $3}')
 dns=$(printf '%s\n' "$out" | awk -F'\t' '$1=="dns"{print $2}')

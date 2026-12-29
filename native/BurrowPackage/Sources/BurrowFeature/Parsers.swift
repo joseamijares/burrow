@@ -34,9 +34,40 @@ public struct CleanCategory: Codable, Hashable, Sendable, Identifiable {
     public var id: String { name }
 }
 
+/// Something a clean also does by asking another program (brew, docker, npm…). Mole says so in
+/// its preview but leaves it out of clean-list.txt, because there is no file to list.
+public struct CleanStep: Codable, Hashable, Sendable, Identifiable {
+    public var name: String
+    public var what: String
+    public var id: String { name }
+
+    /// The folder that switches this step off when it's on Mole's whitelist; nil when only the
+    /// tool itself knows where its cache is, so Burrow can't promise to keep it.
+    public var keepPath: String? {
+        if name.hasPrefix("Homebrew") { return Paths.home + "/Library/Caches/Homebrew" }
+        if name.hasPrefix("Docker") { return Paths.home + "/Library/Containers/com.docker.docker/Data" }
+        return nil
+    }
+
+    /// "  ○ npm cache · would clean" lines of `mo clean --dry-run`, and Homebrew's "· 3 items".
+    static func parse(_ output: String) -> [CleanStep] {
+        var out: [CleanStep] = []
+        for raw in Fmt.stripANSI(output).split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard let m = line.firstMatch(of: /^\S\s+(.+?)(?:\s+·|,)\s+(would (?:clean|prune|cleanup|free|remove)\b.*)$/)
+                    ?? line.firstMatch(of: /^\S\s+(Homebrew cleanup)\s+·\s+(\d+ items?)$/) else { continue }
+            let step = CleanStep(name: String(m.1), what: String(m.2))
+            if !out.contains(where: { $0.name == step.name }) { out.append(step) }
+        }
+        return out
+    }
+}
+
 public struct CleanScan: Codable, Sendable {
     public var categories: [CleanCategory]
     public var at: Date
+    /// Optional, so a list saved by an earlier Burrow still loads.
+    public var steps: [CleanStep]?
     public var total: Double { categories.reduce(0) { $0 + $1.size } }
 
     /// `=== Category ===` headers, then `path  # 41.4MB[, 12 items]` or `path  # size unknown` lines.

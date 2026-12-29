@@ -19,8 +19,8 @@ public enum Shell {
     }
 
     static let path = [
-        "/opt/homebrew/bin", "/usr/local/bin", "\(Paths.home)/.cargo/bin", "\(Paths.home)/.local/bin",
-        "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+        "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+        "\(Paths.home)/.cargo/bin", "\(Paths.home)/.local/bin",   // last, so nothing there stands in for a system tool
     ].joined(separator: ":")
 
     static var environment: [String: String] {
@@ -97,7 +97,7 @@ public enum Shell {
         await run("/bin/bash", ["-c", command], input: input, timeout: timeout, onLine: onLine)
     }
 
-    /// One of the bundled scan scripts (Scripts/), run from Burrow's support folder.
+    /// One of the bundled scan scripts (Scripts/), run from inside the app.
     public static func script(_ name: String, _ args: [String] = [], input: String? = nil, timeout: TimeInterval = 300,
                               onLine: (@Sendable (String) -> Void)? = nil) async -> Result {
         await run("/bin/bash", [Paths.scripts.appendingPathComponent("\(name).sh").path] + args, input: input, timeout: timeout, onLine: onLine)

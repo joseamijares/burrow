@@ -21,7 +21,7 @@ worktree() {
   ts=$(git -C "$wt" log -1 --format=%ct 2>/dev/null || echo 0)
   # Touched: the folder, the last commit or checkout here, or any uncommitted file.
   mt=$(cd "$wt" 2>/dev/null && { stat -f %m . "$(git rev-parse --git-path logs/HEAD 2>/dev/null)"; git ls-files -m -o --exclude-standard -z 2>/dev/null | xargs -0 stat -f %m; } 2>/dev/null | sort -rn | head -1)
-  dirty=$(git --no-optional-locks -C "$wt" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+  dirty=$(git --no-optional-locks -C "$wt" status --porcelain --untracked-files=normal 2>/dev/null | wc -l | tr -d ' ')
   busy=$(printf '%s\n' "$BURROW_CWDS" | WT="$(cd "$wt" 2>/dev/null && pwd -P)" awk -F'\t' '$1==ENVIRON["WT"] || index($1, ENVIRON["WT"] "/")==1 {print $2; exit}')
   find "$wt" -mindepth 1 -maxdepth 5 \( -name .git -o -name worktrees \) -prune -o -type d "${rebuilt[@]}" -prune -print 2>/dev/null | while IFS= read -r a; do
     ignored "$a" || continue
