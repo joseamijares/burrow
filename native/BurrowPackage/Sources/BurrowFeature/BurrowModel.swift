@@ -165,7 +165,9 @@ public final class BurrowModel {
         moleVersion = v.version
         moleViaBrew = v.viaBrew
         for r in Routine.all { routinesOn[r.id] = r.isOn }
-        await Scheduler.refresh(when)
+        let unloaded = await Scheduler.refresh(when)
+        for r in unloaded { routinesOn[r.id] = false }
+        if !unloaded.isEmpty { show("macOS didn't load \(unloaded.map(\.name).joined(separator: ", ")), so it won't run for now. Turn it on again in Schedule.") }
         sweepPending = FileManager.default.fileExists(atPath: Paths.sweepPending.path)
         history = History.load()
         phase = .ready
@@ -1010,7 +1012,7 @@ public final class BurrowModel {
         save()
         if routinesOn[r.id] == true {
             do { try await Scheduler.turnOn(r, when: w); show("Schedule updated. Next: \(w.nextText).") }
-            catch { show("Could not update: \(error.localizedDescription)") }
+            catch { routinesOn[r.id] = r.isOn; show("Could not update: \(error.localizedDescription)") }
         }
     }
 

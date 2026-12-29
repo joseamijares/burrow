@@ -30,7 +30,8 @@ public enum Paths {
     /// Tests point this at a temporary folder, so they never empty the real one.
     nonisolated(unsafe) static var trashOverride: URL?
     public static var trash: URL { trashOverride ?? URL(fileURLWithPath: home).appendingPathComponent(".Trash") }
-    public static let launchAgents = URL(fileURLWithPath: home).appendingPathComponent("Library/LaunchAgents")
+    nonisolated(unsafe) static var launchAgentsOverride: URL?
+    public static var launchAgents: URL { launchAgentsOverride ?? URL(fileURLWithPath: home).appendingPathComponent("Library/LaunchAgents") }
 
     /// "~/…" for display.
     public static func short(_ path: String) -> String {

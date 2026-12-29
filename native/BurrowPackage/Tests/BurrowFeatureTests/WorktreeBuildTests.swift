@@ -155,6 +155,7 @@ final class WorktreeBuildTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/node_modules"))
         for _ in 0..<200 where !model.devBusy { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(model.devBusy, "the scan that waited")
+        for _ in 0..<500 { if await scans.count == 2 { break }; try await Task.sleep(for: .milliseconds(10)) }   // it's busy a moment before it reads
         open.yield()
         let ran = await scans.count
         XCTAssertEqual(ran, 2)

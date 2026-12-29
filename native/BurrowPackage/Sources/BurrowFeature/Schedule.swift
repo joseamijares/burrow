@@ -77,6 +77,7 @@ public enum Scheduler {
         return try? PropertyListSerialization.data(fromPropertyList: o, format: .xml, options: 0)
     }
 
+    nonisolated(unsafe) static var launchctl = "launchctl"   // tests put a stand-in here
     static var domain: String { "gui/\(getuid())" }
 
     /// Writes the plist and (re)loads it. Turning a routine on is the person's
@@ -98,7 +99,7 @@ public enum Scheduler {
 
     public static func turnOff(_ r: Routine) async throws {
         try await notWhileRunning(r)
-        _ = await Shell.sh("launchctl bootout \(domain)/\(r.label) 2>/dev/null; true", timeout: 30)
+        _ = await Shell.sh("\(launchctl) bootout \(domain)/\(r.label) 2>/dev/null; true", timeout: 30)
         try? FileManager.default.removeItem(at: r.plistURL)
     }
 
@@ -110,18 +111,31 @@ public enum Scheduler {
 
     /// Points routines that are on at this app's scripts. launchd keeps running the old path until
     /// it's told, so a changed one is loaded again, unless it's running right now (then next launch).
-    public static func refresh(_ when: [String: When]) async {
-        guard appStaysPut else { return }
+    /// One that isn't loaded is tried again each launch. Returns those that still aren't.
+    @discardableResult
+    public static func refresh(_ when: [String: When]) async -> [Routine] {
+        guard appStaysPut else { return [] }
+        var failed: [Routine] = []
         for r in Routine.all where r.isOn {
-            guard let data = plist(for: r, when: when[r.id] ?? r.defaultWhen), !same(data, try? Data(contentsOf: r.plistURL)) else { continue }
-            if await isRunning(r) { continue }
-            guard (try? data.write(to: r.plistURL, options: .atomic)) != nil else { continue }
-            _ = await load(r)
+            guard let data = plist(for: r, when: when[r.id] ?? r.defaultWhen) else { continue }
+            if same(data, try? Data(contentsOf: r.plistURL)) {
+                if await isLoaded(r) { continue }
+            } else {
+                if await isRunning(r) { continue }
+                guard (try? data.write(to: r.plistURL, options: .atomic)) != nil else { continue }
+            }
+            // The old plist isn't put back: it could run a script without today's protections.
+            if await !load(r).ok { failed.append(r) }
         }
+        return failed
+    }
+
+    static func isLoaded(_ r: Routine) async -> Bool {
+        await Shell.sh("\(launchctl) print \(domain)/\(r.label) >/dev/null 2>&1", timeout: 15).ok
     }
 
     static func isRunning(_ r: Routine) async -> Bool {
-        await Shell.sh("launchctl print \(domain)/\(r.label) 2>/dev/null | grep -q '^[[:space:]]*pid = '", timeout: 15).ok
+        await Shell.sh("\(launchctl) print \(domain)/\(r.label) 2>/dev/null | grep -q '^[[:space:]]*pid = '", timeout: 15).ok
     }
 
     /// Unloading a routine kills it, which would stop a clean halfway.
@@ -136,6 +150,6 @@ public enum Scheduler {
     }
 
     private static func load(_ r: Routine) async -> Shell.Result {
-        await Shell.sh("launchctl bootout \(domain)/\(r.label) 2>/dev/null; sleep 0.5; launchctl bootstrap \(domain) \(Shell.quote(r.plistURL.path)) 2>&1", timeout: 30)
+        await Shell.sh("\(launchctl) bootout \(domain)/\(r.label) 2>/dev/null; sleep 0.5; \(launchctl) bootstrap \(domain) \(Shell.quote(r.plistURL.path)) 2>&1", timeout: 30)
     }
 }

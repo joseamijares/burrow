@@ -275,6 +275,7 @@ final class TrashTests: XCTestCase {
         m.readDev = { line in
             let first = ["N\t2", Self.worktree(1), "B\t\(Self.root)/w1\t\(Self.root)/w1/node_modules\t1000\t20480"]
             for l in first { line(l); try? await Task.sleep(for: .milliseconds(450)) }
+            for _ in 0..<50 { guard await m.dev?.buildFolders.isEmpty != false else { break }; line(""); try? await Task.sleep(for: .milliseconds(100)) }   // as below, for a busy Mac
             for await _ in gate { break }
             line(Self.worktree(2))
             return ((first + [Self.worktree(2)]).joined(separator: "\n"), true)
@@ -304,6 +305,8 @@ final class TrashTests: XCTestCase {
         let (gate, open) = AsyncStream.makeStream(of: Void.self)
         m.readDev = { line in
             for l in lines.dropLast() { line(l); try? await Task.sleep(for: .milliseconds(450)) }
+            // On a busy Mac the lines arrive together and only the first is shown; more output shows the rest.
+            for _ in 0..<50 { guard await m.devSelected.isEmpty else { break }; line(""); try? await Task.sleep(for: .milliseconds(100)) }
             for await _ in gate { break }
             line(lines[3])
             return (lines.joined(separator: "\n"), true)

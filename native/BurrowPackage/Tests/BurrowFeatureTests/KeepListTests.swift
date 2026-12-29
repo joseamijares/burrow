@@ -336,6 +336,61 @@ final class WeeklyCleanTests: XCTestCase {
     }
 }
 
+/// Schedules, with a stand-in for launchctl: these never touch the real ones.
+final class ScheduleReloadTests: XCTestCase {
+    var d: URL!
+    override func setUpWithError() throws {
+        d = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-launchd-\(UUID().uuidString)")
+        Paths.launchAgentsOverride = d.appendingPathComponent("agents")
+        try FileManager.default.createDirectory(at: Paths.launchAgents, withIntermediateDirectories: true)
+        // "loaded" is what launchd has; while "broken" exists, nothing can be loaded.
+        let fake = d.appendingPathComponent("launchctl")
+        try """
+        #!/bin/bash
+        cd "$(dirname "$0")"; echo "$1" >> calls
+        case "$1" in
+          print) [ -f loaded ] && cat loaded;;
+          bootout) rm -f loaded;;
+          bootstrap) [ -f broken ] && { echo "Bootstrap failed: 5"; exit 5; }; echo "state = waiting" > loaded;;
+        esac
+        """.write(to: fake, atomically: true, encoding: .utf8)
+        chmod(fake.path, 0o755)
+        Scheduler.launchctl = Shell.quote(fake.path)
+    }
+    override func tearDown() { Scheduler.launchctl = "launchctl"; Paths.launchAgentsOverride = nil; try? FileManager.default.removeItem(at: d) }
+
+    func exists(_ n: String) -> Bool { FileManager.default.fileExists(atPath: d.appendingPathComponent(n).path) }
+
+    func testAFailedReloadIsTriedAgain() async throws {
+        let r = Routine.all[0], new = try XCTUnwrap(Scheduler.plist(for: r, when: r.defaultWhen))
+        try XCTUnwrap(Scheduler.plist(for: r, when: When(kind: .weekly, weekday: 3, day: 1, hour: 5, minute: 0))).write(to: r.plistURL)
+        try Data().write(to: d.appendingPathComponent("broken")); try Data("state = waiting".utf8).write(to: d.appendingPathComponent("loaded"))
+        for _ in 0..<2 {
+            let failed = await Scheduler.refresh([:])
+            XCTAssertEqual(failed.map(\.id), [r.id], "reported, and tried again although the file is already the new one")
+            XCTAssertTrue(Scheduler.same(new, try Data(contentsOf: r.plistURL)))
+        }
+        try FileManager.default.removeItem(at: d.appendingPathComponent("broken"))
+        let fixed = await Scheduler.refresh([:])
+        XCTAssertTrue(fixed.isEmpty)
+        XCTAssertTrue(exists("loaded"))
+        try FileManager.default.removeItem(at: d.appendingPathComponent("calls"))
+        _ = await Scheduler.refresh([:])
+        XCTAssertEqual(try String(contentsOf: d.appendingPathComponent("calls"), encoding: .utf8), "print\n", "a loaded one is left alone")
+    }
+
+    func testARunningRoutineIsLeftAlone() async throws {
+        let r = Routine.all[0], old = try XCTUnwrap(Scheduler.plist(for: r, when: When(kind: .weekly, weekday: 3, day: 1, hour: 5, minute: 0)))
+        try old.write(to: r.plistURL)
+        try Data("\tpid = 42\n".utf8).write(to: d.appendingPathComponent("loaded"))
+        let failed = await Scheduler.refresh([:])
+        XCTAssertTrue(failed.isEmpty)
+        XCTAssertTrue(Scheduler.same(old, try Data(contentsOf: r.plistURL)))
+        do { try await Scheduler.turnOff(r); XCTFail("stopped a running clean") } catch {}
+        XCTAssertTrue(r.isOn && exists("loaded"))
+    }
+}
+
 @MainActor final class WorktreeCommitTests: XCTestCase {
     var home: URL!
     override func setUp() async throws {
@@ -379,6 +434,16 @@ final class WeeklyCleanTests: XCTestCase {
         try await sh("echo broken > side/.git")
         let broken = await Scanners.worktreeGitRefusal(path("side"))
         XCTAssertTrue(broken?.contains("git couldn't check") ?? false, broken ?? "nil")
+    }
+
+    func testIgnoresARepositoryNamedInTheEnvironment() async throws {
+        try await sh("echo 3 > side/new")
+        setenv("GIT_DIR", path("repo/.git"), 1); setenv("GIT_WORK_TREE", path("repo"), 1)
+        defer { unsetenv("GIT_DIR"); unsetenv("GIT_WORK_TREE") }
+        let dirty = await Scanners.worktreeGitRefusal(path("side"))
+        XCTAssertTrue(dirty?.contains("uncommitted") ?? false, "answered for the other repository: \(dirty ?? "nil")")
+        let top = try await sh("cd side; git rev-parse --show-toplevel")
+        XCTAssertTrue(top.hasSuffix(path("side") + "\n"), top)   // git spells /var as /private/var
     }
 
     func testRemovingOneForgetsOnlyThatOne() async throws {
