@@ -112,7 +112,8 @@ public enum Scheduler {
     /// Points routines that are on at this app's scripts. launchd keeps running the old path until
     /// it's told, so a changed one is loaded again, unless it's running right now (then next launch).
     /// One that isn't loaded, or couldn't be changed, is tried again each launch.
-    /// Returns those that aren't loaded, and those still running what they ran before.
+    /// Returns those that aren't loaded, and those whose new version couldn't be saved, so launchd still
+    /// has the old one. One skipped because it's running is in neither: there's nothing to do but wait.
     @discardableResult
     public static func refresh(_ when: [String: When]) async -> (unloaded: [Routine], outdated: [Routine]) {
         var unloaded: [Routine] = [], outdated: [Routine] = []
