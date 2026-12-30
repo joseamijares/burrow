@@ -1,9 +1,8 @@
 import Foundation
 
 /// Burrow's routines: launch agents (com.jamak.burrow.<id>) that run the bundled
-/// scripts from ~/Library/Application Support/Burrow/scripts, so they work while
-/// Burrow is closed. The same labels and scripts as the prototype, so routines
-/// turned on there keep working.
+/// scripts inside Burrow.app, so they work while Burrow is closed. The same labels
+/// as the prototype, so routines turned on there keep working.
 public struct Routine: Identifiable, Sendable {
     public enum Mode: Sendable { case auto, asks, alert, logs }
     public var id: String
@@ -15,7 +14,7 @@ public struct Routine: Identifiable, Sendable {
 
     public static let all: [Routine] = [
         Routine(id: "weekly-clean", name: "Weekly safe clean",
-                detail: "Runs mo clean: app caches, logs and browser data. Leaves the Trash alone so you can still undo. Sends one notification with what it freed.",
+                detail: "Runs mo clean: app caches, logs and browser data, plus old Homebrew versions, Docker's unused build cache and images, and other tools' caches. Leaves the Trash alone so you can still undo. Sends one notification with what it freed.",
                 mode: .auto, modeLabel: "Runs on its own", defaultWhen: When(kind: .weekly, weekday: 0, day: 1, hour: 3, minute: 0)),
         Routine(id: "project-sweep", name: "Monthly project sweep",
                 detail: "Reminds you to review idle build folders and old worktrees. Nothing is removed until you approve it here.",
@@ -78,30 +77,84 @@ public enum Scheduler {
         return try? PropertyListSerialization.data(fromPropertyList: o, format: .xml, options: 0)
     }
 
+    nonisolated(unsafe) static var launchctl = "launchctl"   // tests put a stand-in here
     static var domain: String { "gui/\(getuid())" }
 
     /// Writes the plist and (re)loads it. Turning a routine on is the person's
     /// action (a switch), so it isn't previewed like a delete.
     public static func turnOn(_ r: Routine, when w: When) async throws {
+        guard appStaysPut else {
+            throw NSError(domain: "Burrow", code: 2, userInfo: [NSLocalizedDescriptionKey: "Move Burrow to your Applications folder first, so the routine can find it."])
+        }
+        try await notWhileRunning(r)
         try FileManager.default.createDirectory(at: Paths.launchAgents, withIntermediateDirectories: true)
         guard let data = plist(for: r, when: w) else { throw NSError(domain: "Burrow", code: 1) }
         try data.write(to: r.plistURL, options: .atomic)
-        let res = await Shell.sh("launchctl bootout \(domain)/\(r.label) 2>/dev/null; sleep 0.5; launchctl bootstrap \(domain) \(Shell.quote(r.plistURL.path)) 2>&1", timeout: 30)
+        let res = await load(r)
         if !res.ok {
             try? FileManager.default.removeItem(at: r.plistURL)
             throw NSError(domain: "Burrow", code: Int(res.code), userInfo: [NSLocalizedDescriptionKey: res.tail.isEmpty ? "launchctl exited with \(res.code)" : res.tail])
         }
     }
 
-    public static func turnOff(_ r: Routine) async {
-        _ = await Shell.sh("launchctl bootout \(domain)/\(r.label) 2>/dev/null; true", timeout: 30)
+    public static func turnOff(_ r: Routine) async throws {
+        try await notWhileRunning(r)
+        _ = await Shell.sh("\(launchctl) bootout \(domain)/\(r.label) 2>/dev/null; true", timeout: 30)
         try? FileManager.default.removeItem(at: r.plistURL)
     }
 
-    /// Rewrites the plists of routines that are on, so they point at this version's scripts.
-    public static func refresh(_ when: [String: When]) {
+    /// False when Burrow runs from its disk image, or from the temporary copy macOS makes of a
+    /// just-downloaded app: both are read-only volumes that go away.
+    static var appStaysPut: Bool {
+        (try? Paths.scripts.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == false
+    }
+
+    /// Points routines that are on at this app's scripts. launchd keeps running the old path until
+    /// it's told, so a changed one is loaded again, unless it's running right now (then next launch).
+    /// One that isn't loaded, or couldn't be changed, is tried again each launch.
+    /// Returns those that aren't loaded, and those whose new version couldn't be saved, so launchd still
+    /// has the old one. One skipped because it's running is in neither: there's nothing to do but wait.
+    @discardableResult
+    public static func refresh(_ when: [String: When]) async -> (unloaded: [Routine], outdated: [Routine]) {
+        var unloaded: [Routine] = [], outdated: [Routine] = []
+        guard appStaysPut else { return (unloaded, outdated) }
         for r in Routine.all where r.isOn {
-            if let data = plist(for: r, when: when[r.id] ?? r.defaultWhen) { try? data.write(to: r.plistURL, options: .atomic) }
+            guard let data = plist(for: r, when: when[r.id] ?? r.defaultWhen) else { continue }
+            if same(data, try? Data(contentsOf: r.plistURL)) {
+                if await isLoaded(r) { continue }
+            } else {
+                if await isRunning(r) { continue }
+                guard (try? data.write(to: r.plistURL, options: .atomic)) != nil else {
+                    if await isLoaded(r) { outdated.append(r) } else { unloaded.append(r) }
+                    continue
+                }
+            }
+            // The old plist isn't put back: it could run a script without today's protections.
+            if await !load(r).ok { unloaded.append(r) }
         }
+        return (unloaded, outdated)
+    }
+
+    static func isLoaded(_ r: Routine) async -> Bool {
+        await Shell.sh("\(launchctl) print \(domain)/\(r.label) >/dev/null 2>&1", timeout: 15).ok
+    }
+
+    static func isRunning(_ r: Routine) async -> Bool {
+        await Shell.sh("\(launchctl) print \(domain)/\(r.label) 2>/dev/null | grep -q '^[[:space:]]*pid = '", timeout: 15).ok
+    }
+
+    /// Unloading a routine kills it, which would stop a clean halfway.
+    private static func notWhileRunning(_ r: Routine) async throws {
+        if await isRunning(r) { throw NSError(domain: "Burrow", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(r.name) is running right now. Try again when it's done."]) }
+    }
+
+    static func same(_ a: Data, _ b: Data?) -> Bool {
+        func read(_ d: Data?) -> NSDictionary? { d.flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? NSDictionary } }
+        guard let x = read(a), let y = read(b) else { return false }
+        return x == y
+    }
+
+    private static func load(_ r: Routine) async -> Shell.Result {
+        await Shell.sh("\(launchctl) bootout \(domain)/\(r.label) 2>/dev/null; sleep 0.5; \(launchctl) bootstrap \(domain) \(Shell.quote(r.plistURL.path)) 2>&1", timeout: 30)
     }
 }

@@ -237,8 +237,8 @@ final class WhitelistTests: XCTestCase {
     }
     var seen: String { (try? String(contentsOf: tmp.appendingPathComponent("seen"), encoding: .utf8)) ?? "" }
 
-    func testNoWhitelistGetsMoleDefaultsThenIsRemoved() async {
-        _ = await Mole.clean(plan(), keep: ["/Users/you/Library/Caches/keep"], emptyTrash: false)
+    func testNoWhitelistGetsMoleDefaultsThenIsRemoved() async throws {
+        _ = try await Mole.clean(plan(), keep: ["/Users/you/Library/Caches/keep"], emptyTrash: false)
         XCTAssertTrue(seen.contains("Library/Mobile Documents*"), "Mole's defaults stay in force")
         XCTAssertTrue(seen.contains("FINDER_METADATA"))
         XCTAssertTrue(seen.contains("/Users/you/Library/Caches/keep/*"))
@@ -250,7 +250,7 @@ final class WhitelistTests: XCTestCase {
     func testExistingWhitelistIsKeptAndRestored() async throws {
         try FileManager.default.createDirectory(at: Paths.moleConfig, withIntermediateDirectories: true)
         try "/Users/you/mine\n".write(to: Paths.whitelist, atomically: true, encoding: .utf8)
-        _ = await Mole.clean(plan(), keep: [], emptyTrash: false)
+        _ = try await Mole.clean(plan(), keep: [], emptyTrash: false)
         XCTAssertTrue(seen.hasPrefix("/Users/you/mine\n"))
         XCTAssertFalse(seen.contains("FINDER_METADATA"), "your whitelist replaces Mole's defaults, as before")
         XCTAssertEqual(try String(contentsOf: Paths.whitelist, encoding: .utf8), "/Users/you/mine\n")
@@ -259,7 +259,7 @@ final class WhitelistTests: XCTestCase {
     func testInterruptedRunIsRestoredOnLaunch() throws {
         try FileManager.default.createDirectory(at: Paths.moleConfig, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: Paths.appSupport, withIntermediateDirectories: true)
-        try "temporary\n".write(to: Paths.whitelist, atomically: true, encoding: .utf8)
+        try "original\n\(Mole.thisRunOnly)\n".write(to: Paths.whitelist, atomically: true, encoding: .utf8)
         try JSONSerialization.data(withJSONObject: ["had": true, "orig": "original\n"]).write(to: Paths.whitelistJournal)
         Mole.restoreWhitelistIfInterrupted()
         XCTAssertEqual(try String(contentsOf: Paths.whitelist, encoding: .utf8), "original\n")
@@ -287,7 +287,7 @@ final class LiveTests: XCTestCase {
     override func setUpWithError() throws {
         guard ProcessInfo.processInfo.environment["BURROW_LIVE"] == "1" else { throw XCTSkip("set BURROW_LIVE=1") }
         Paths.supportOverride = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-live")
-        try Paths.installScripts()
+        try Paths.makeFolders()
     }
 
     func testStatusAndProcesses() async throws {
@@ -472,7 +472,7 @@ final class LiveMoleTests: XCTestCase {
     func testOptimizePreview() async throws {
         guard ProcessInfo.processInfo.environment["LIVE_MOLE"] != nil else { throw XCTSkip("set LIVE_MOLE=1 to run Mole") }
         Paths.supportOverride = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-live")
-        try Paths.installScripts()
+        try Paths.makeFolders()
         let r = await Mole.optimizePreview { _ in }
         XCTAssertTrue(r.dryRun)
         XCTAssertGreaterThan(r.tasks.count, 10)
@@ -489,7 +489,7 @@ final class LiveOptimizeRunTests: XCTestCase {
     func testOptimizeRun() async throws {
         guard ProcessInfo.processInfo.environment["LIVE_OPTIMIZE_RUN"] != nil else { throw XCTSkip("set LIVE_OPTIMIZE_RUN=1 to optimize this Mac") }
         Paths.supportOverride = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-live")
-        try Paths.installScripts()
+        try Paths.makeFolders()
         let plan = Plan(kind: "optimize", title: "Optimize", body: "", commands: [Mole.optimizeCommand(dryRun: false)], confirm: "Optimize", destructive: false)
         let start = Date()
         let res = await ActionRunner.run(Approved(plan), timeout: 45 * 60)

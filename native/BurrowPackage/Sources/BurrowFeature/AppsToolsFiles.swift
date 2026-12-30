@@ -250,7 +250,7 @@ struct DeveloperView: View {
                         .frame(minWidth: 64, alignment: .trailing)
                 }
             }
-            Lede(text: "Remove moves a worktree with nothing uncommitted to the Trash, then runs git worktree prune. The branch stays.", size: 13).padding(.top, 8)
+            Lede(text: "Remove moves a worktree to the Trash if nothing in it is uncommitted and its commits are also on a branch, tag or remote. Then git forgets it. The branch stays.", size: 13).padding(.top, 8)
         }
     }
 

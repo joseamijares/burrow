@@ -203,6 +203,7 @@ struct CleanView: View {
                     Rectangle().fill(Ink.ink).frame(height: 1)
                     ForEach(scan.categories) { c in category(c) }
                 }
+                if let steps = scan.steps, !steps.isEmpty { also(steps) }
                 Lede(text: "Mole skips anything in use and anything on its whitelist (~/.config/mole/whitelist). Items you untick are added to the whitelist for this run only. The Trash starts unticked: it's your undo for everything Burrow moves there. Mole empties all of it or none of it.", size: 13)
             } bar: { bar }
         } else {
@@ -211,6 +212,24 @@ struct CleanView: View {
                 if let p = model.scanProgress { Progress(text: "Scanning: \(p)") }
                 else { Button { model.scanClean() } label: { Label("Scan my Mac", systemImage: "arrow.clockwise") }.buttonStyle(PrimaryButton()) }
             }
+        }
+    }
+
+    /// What Mole asks other programs to clean. Burrow offers a checkbox only where it can keep the promise.
+    func also(_ steps: [CleanStep]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHead("Also cleaned by other tools", "not in the total")
+            ForEach(steps) { s in
+                let on = s.keepPath.map { !model.excluded.contains($0) } ?? true
+                HStack(spacing: 10) {
+                    if let p = s.keepPath { Checkbox(on) { model.toggle(path: p) } } else { Color.clear.frame(width: 16, height: 16) }
+                    Text(s.name).font(Typo.body(14)).foregroundStyle(on ? Ink.ink : Ink.muted)
+                    Spacer()
+                    Text(on ? s.what : "kept").font(Typo.body(13)).foregroundStyle(Ink.muted2)
+                }
+                .frame(minHeight: 34)
+            }
+            Lede(text: "Mole asks these tools to clear their own caches, and most don't say how much first. The ones without a checkbox run with every clean; those tools download those files again when needed.", size: 13).padding(.top, 8)
         }
     }
 

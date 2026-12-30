@@ -30,6 +30,9 @@ extension BurrowModel {
             CleanCategory(name: "Developer tools", items: [CleanItem(path: H + "/.npm/_cacache", size: 705 * MB, count: 2), CleanItem(path: H + "/.npm/_npx", size: 810 * MB, count: 10)]),
             CleanCategory(name: "Trash", items: [CleanItem(path: H + "/.Trash/Old Timer.app", size: 1.4 * GB, count: 1), CleanItem(path: H + "/.Trash/old-site", size: 0.8 * GB, count: 1)]),
         ], at: Date().addingTimeInterval(-240)).groupingTrash()
+        m.scan?.steps = [CleanStep(name: "npm cache", what: "would clean"),
+                         CleanStep(name: "Docker build cache and dangling images", what: "would prune, build cache unused for 7 days"),
+                         CleanStep(name: "Homebrew cleanup", what: "would free 1.2GB")]
         m.scanFresh = true
         m.excluded = m.defaultExclusions(m.scan!)
         m.old = [

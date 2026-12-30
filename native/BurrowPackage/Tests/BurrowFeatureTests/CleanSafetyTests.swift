@@ -6,10 +6,10 @@ import XCTest
 
     func testTrashIsKeptUnlessTicked() {
         // Nothing in the Trash when Mole looked: it's still kept, because something may land there since.
-        let kept = Mole.temporaryWhitelist(original: "", keep: [])
+        let kept = String(decoding: Mole.temporaryWhitelist(original: Data(), keep: []), as: UTF8.self)
         XCTAssertTrue(kept.contains("\(h)/.Trash\n"))
         XCTAssertTrue(kept.contains("\(h)/.Trash/*\n"))
-        XCTAssertFalse(Mole.temporaryWhitelist(original: "", keep: [], emptyTrash: true).contains(".Trash"))
+        XCTAssertFalse(String(decoding: Mole.temporaryWhitelist(original: Data(), keep: [], emptyTrash: true), as: UTF8.self).contains(".Trash"))
     }
 
     func testTrashOfAHomeOnAnotherDisk() {
@@ -18,7 +18,7 @@ import XCTest
     }
 
     func testBracketsInNamesAreNotPatterns() {
-        let text = Mole.temporaryWhitelist(original: "", keep: ["\(h)/Library/Caches/keep [1]"])
+        let text = String(decoding: Mole.temporaryWhitelist(original: Data(), keep: ["\(h)/Library/Caches/keep [1]"]), as: UTF8.self)
         XCTAssertTrue(text.contains(#"/Library/Caches/keep \[1\]/*"#), text)
         XCTAssertFalse(text.contains("keep [1]"))
     }
@@ -130,10 +130,10 @@ import XCTest
 
     func testAlwaysKeepStartsFromMolesDefaultsAndLeavesTheTrashOut() throws {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("burrow-test-\(UUID().uuidString)")
-        Paths.moleConfigOverride = d
-        defer { Paths.moleConfigOverride = nil; try? FileManager.default.removeItem(at: d) }
-        Mole.keepForever(["\(h)/Library/Caches/x"])
-        Mole.keepForever(["\(h)/Library/Caches/y"])
+        Paths.moleConfigOverride = d; Paths.supportOverride = d.appendingPathComponent("support")
+        defer { Paths.moleConfigOverride = nil; Paths.supportOverride = nil; try? FileManager.default.removeItem(at: d) }
+        try Mole.keepForever(["\(h)/Library/Caches/x"])
+        try Mole.keepForever(["\(h)/Library/Caches/y"])
         let lines = try String(contentsOf: Paths.whitelist, encoding: .utf8).split(separator: "\n").map(String.init)
         XCTAssertEqual(lines.count { $0.contains(".ollama/models") }, 1)
         XCTAssertEqual(Array(lines.suffix(2)), ["\(h)/Library/Caches/x", "\(h)/Library/Caches/y"])

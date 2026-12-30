@@ -156,7 +156,7 @@ public struct SettingsView: View {
                     Spacer()
                     Button("Show in Finder") { model.reveal(Paths.history.path) }
                 }
-                Text("History, per-path logs of every action, and the scripts the schedules run. Mole's whitelist is ~/.config/mole/whitelist.")
+                Text("History and per-path logs of every action. Mole's whitelist is ~/.config/mole/whitelist.")
                     .font(Typo.body(12)).foregroundStyle(Ink.muted)
             }
             Text("Cleaning by Mole (github.com/tw93/Mole), GPL-3.0, run as a separate program.").font(Typo.body(12)).foregroundStyle(Ink.muted2)

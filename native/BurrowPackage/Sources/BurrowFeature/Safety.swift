@@ -9,6 +9,7 @@ public enum Guard {
         "Library/CloudStorage",          // Dropbox, Google Drive, OneDrive…
         "Library/Keychains",
         "Library/Mail",
+        "Library/Mail Downloads",
         "Library/Messages",
         "Library/Containers/com.apple.mail",
         "Library/Containers/com.apple.MobileSMS",
@@ -91,6 +92,12 @@ public enum Guard {
             return "agent memory"
         }
         return nil
+    }
+
+    /// The same places as lines for Mole's whitelist, so it keeps them even when its preview didn't list them.
+    /// `weekly-clean.sh` has its own copy; a test keeps the two the same.
+    static func whitelistPatterns(home: String = Paths.home) -> [String] {
+        (neverInsideHome + [".claude/projects/*/memory"]).flatMap { ["\(home)/\($0)", "\(home)/\($0)/*"] }
     }
 
     static func isDirectoryOfApps(_ path: String) -> Bool {

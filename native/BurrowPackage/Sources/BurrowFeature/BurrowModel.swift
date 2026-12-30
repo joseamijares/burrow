@@ -156,7 +156,7 @@ public final class BurrowModel {
 
     public func start() async {
         phase = .starting
-        try? Paths.installScripts()
+        try? Paths.makeFolders()
         Mole.restoreWhitelistIfInterrupted()
         load()
         hasDiskAccess = DiskAccess.granted
@@ -165,7 +165,9 @@ public final class BurrowModel {
         moleVersion = v.version
         moleViaBrew = v.viaBrew
         for r in Routine.all { routinesOn[r.id] = r.isOn }
-        Scheduler.refresh(when)
+        let schedules = await Scheduler.refresh(when)
+        for r in schedules.unloaded { routinesOn[r.id] = false }
+        if let warning = Self.warning(unloaded: schedules.unloaded, outdated: schedules.outdated) { show(warning) }
         sweepPending = FileManager.default.fileExists(atPath: Paths.sweepPending.path)
         history = History.load()
         phase = .ready
@@ -276,7 +278,13 @@ public final class BurrowModel {
     // MARK: Numbers
 
     /// Something is ticked, even if Mole couldn't measure it.
-    var anythingTicked: Bool { scan?.categories.contains { $0.items.contains { !excluded.contains($0.path) } } ?? false }
+    var anythingTicked: Bool {
+        guard let scan else { return false }
+        return scan.categories.contains { $0.items.contains { !excluded.contains($0.path) } }
+            || (scan.steps ?? []).contains { s in s.keepPath.map { !excluded.contains($0) } ?? false }
+    }
+    /// What a clean would also run now, without the steps you unticked.
+    var stepsToRun: [CleanStep] { (scan?.steps ?? []).filter { s in s.keepPath.map { !excluded.contains($0) } ?? true } }
     /// A part you kept is still being measured, so the total isn't right yet.
     var measuringKept: Bool { loadingChildren.contains { p in excluded.contains { $0.hasPrefix(p + "/") } } }
 
@@ -393,7 +401,7 @@ public final class BurrowModel {
     /// What stays unticked after a new check: the defaults, plus what you had unticked that is still listed.
     /// A ticked Trash is never carried over.
     func exclusions(for new: CleanScan, keeping before: Set<String>) -> Set<String> {
-        let listed = Set(new.categories.flatMap(\.items).map(\.path))
+        let listed = Set(new.categories.flatMap(\.items).map(\.path) + (new.steps ?? []).compactMap(\.keepPath))
         return defaultExclusions(new).union(before.filter { p in
             listed.contains(p) || listed.contains { p.hasPrefix($0 + "/") }
         })
@@ -403,8 +411,17 @@ public final class BurrowModel {
         guard scanProgress == nil else { return }
         scanProgress = "starting Mole…"
         Task {
-            let result = await Mole.dryRun { [weak self] line in
-                Task { @MainActor in if self?.scanProgress != nil { self?.scanProgress = line } }
+            let result: CleanScan
+            do {
+                result = try await checker { [weak self] line in
+                    Task { @MainActor in if self?.scanProgress != nil { self?.scanProgress = line } }
+                }
+            } catch {
+                // The list on screen is from before: it stays, but nothing can be cleaned from it.
+                scanProgress = nil
+                scanFresh = false
+                show("Couldn't check what there is to clean. \(error.localizedDescription)")
+                return
             }
             scan = result
             scanFresh = true
@@ -417,7 +434,7 @@ public final class BurrowModel {
             let parts = excluded.subtracting(listed)
             for it in rows where parts.contains(where: { $0.hasPrefix(it.path + "/") }) { expand(it) }
             save()
-            if result.categories.isEmpty { show("Mole found nothing to clean right now.") }
+            if result.categories.isEmpty && (result.steps ?? []).isEmpty { show("Mole found nothing to clean right now.") }
         }
     }
 
@@ -446,9 +463,10 @@ public final class BurrowModel {
     }
 
     /// Tests put a stand-in here, so none of them can reach a real clean.
-    @ObservationIgnored var cleaner: @Sendable (Approved, [String], Bool) async -> (result: Shell.Result, freed: Double) = {
-        await Mole.clean($0, keep: $1, emptyTrash: $2)
+    @ObservationIgnored var cleaner: @Sendable (Approved, [String], Bool) async throws -> (result: Shell.Result, freed: Double) = {
+        try await Mole.clean($0, keep: $1, emptyTrash: $2)
     }
+    @ObservationIgnored var checker: @Sendable (@escaping @Sendable (String) -> Void) async throws -> CleanScan = { try await Mole.dryRun(progress: $0) }
 
     public func runClean() async {
         guard cleanReady, let scan else { scanClean(); return }
@@ -457,11 +475,13 @@ public final class BurrowModel {
         let cleaned = scan.categories.flatMap(\.items).filter { !excluded.contains($0.path) }
         let emptyTrash = cleaned.contains(where: \.isTrash)
         let unmeasured = cleaned.count { $0.unmeasured == true }
+        let steps = stepsToRun
         var body = "Mole deletes these caches, logs and leftovers for good. Apps rebuild caches as needed."
         if emptyTrash { body += " Mole also empties the Trash, including anything Burrow moved there." }
         if !keep.isEmpty { body += " \(Fmt.plural(keep.count, "item")) you unticked stay." }
         if unmeasured > 0 { body += " Mole couldn't measure \(Fmt.plural(unmeasured, "item")), so the total may be higher." }
-        let what = sel > 0 ? Fmt.bytes(sel) : Fmt.plural(cleaned.count, "item")
+        if !steps.isEmpty { body += "\n\nMole also cleans up inside other tools, which isn't in the total: \(steps.map(\.name).joined(separator: ", "))." }
+        let what = sel > 0 ? Fmt.bytes(sel) : cleaned.isEmpty ? "other tools" : Fmt.plural(cleaned.count, "item")
         let plan = Plan(kind: "clean", title: "Clean \(what)?", body: body,
                         paths: cleaned.map { PlannedPath(path: $0.path, size: sizeToClean($0)) }, commands: ["mo clean 2>&1"],
                         confirm: "Clean \(what)")
@@ -476,9 +496,16 @@ public final class BurrowModel {
             scanClean(); return
         }
         busy = "Cleaning with Mole…"
-        let (result, freed) = await cleaner(ok, keep, emptyTrash)
+        let result: Shell.Result, freed: Double
+        do { (result, freed) = try await cleaner(ok, keep, emptyTrash) } catch {
+            // Mole never started: what you unticked and the list stay as they are.
+            busy = nil
+            show("Nothing was cleaned. \(error.localizedDescription)")
+            return
+        }
         busy = nil
-        let said = Self.cleanResult(result, freed: freed)
+        var said = Self.cleanResult(result, freed: freed)
+        if Mole.whitelistNeedsRestoring { said.toast += " Burrow couldn't put Mole's keep list back yet. It tries again before the next clean and when Burrow opens." }
         ActionRunner.record("clean", freed: freed, note: said.note, code: result.ok ? nil : Int(result.code))
         history = History.load()
         notify(said.notification)
@@ -511,8 +538,8 @@ public final class BurrowModel {
         guard !keep.isEmpty, await ask(Plan(kind: "whitelist", title: "Always keep these?",
                                             body: "Adds them to Mole's whitelist, so neither Burrow nor mo clean will delete them again.",
                                             paths: keep.map { PlannedPath(path: $0, size: 0) }, confirm: "Add to whitelist", destructive: false)) != nil else { return }
-        Mole.keepForever(keep)
-        show("Added to the whitelist.")
+        do { try Mole.keepForever(keep); show("Added to the whitelist.") }
+        catch { show("Not added. \(error.localizedDescription)") }
     }
 
     // MARK: Optimize
@@ -869,12 +896,12 @@ public final class BurrowModel {
             + " The space is free once you empty the Trash."
     }
 
-    /// A worktree with nothing uncommitted goes to the Trash (so it can come back),
-    /// then `git worktree prune` clears git's record of it. The branch stays.
+    /// A worktree with nothing uncommitted, whose commits are also on a branch, tag or remote, goes to the
+    /// Trash, then git forgets that one worktree. The branch stays; the files can come back, but not as a worktree.
     public func removeWorktree(_ w: Worktree) async {
         guard !devBusy else { return }
         if w.missing {
-            guard let ok = await ask(Plan(kind: "worktree", title: "Prune missing worktree?", body: "The folder is already gone. This clears git's record of it.",
+            guard let ok = await ask(Plan(kind: "worktree", title: "Prune missing worktree?", body: "The folder is already gone. This clears git's record of it, and of any other worktree of this repository whose folder is missing.",
                                           paths: [PlannedPath(path: w.path, size: 0)], commands: ["git -C \(Shell.quote(w.repo)) worktree prune 2>&1"],
                                           confirm: "Prune", destructive: false)) else { return }
             guard beginMove() else { return }
@@ -885,33 +912,33 @@ public final class BurrowModel {
             if r.ok { dev?.worktrees.removeAll { $0.path == w.path }; ActionRunner.record("worktree", freed: 0, note: "pruned " + (w.path as NSString).lastPathComponent) }
             show(r.ok ? "Pruned." : r.tail)
         } else {
-            let dirty = await Shell.sh("git -C \(Shell.quote(w.path)) status --porcelain 2>/dev/null | wc -l", timeout: 30)
-            if (Int(dirty.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 1) > 0 {
-                show("That worktree has uncommitted changes now. Commit or stash first."); return
-            }
+            if let why = await Scanners.worktreeGitRefusal(w.path) { show("It stays: \(why)."); return }
             if let why = Scanners.worktreeRefusal(w.path, working: await workingFolders()) { show("It stays: \(why)."); return }
             if let env = await ActionRunner.envFile(in: w.path) {
                 show("That worktree holds \(Paths.short(env)). Burrow never moves .env files; move it out first, or remove the worktree with git."); return
             }
             guard let ok = await ask(Plan(kind: "worktree", title: "Move this worktree to the Trash?",
-                                          body: "Nothing in it is uncommitted. Its folder goes to the Trash (ignored files such as node_modules too; a worktree holding a .env file is skipped), then git forgets the worktree. The branch and its commits stay in the repository.",
+                                          body: "Nothing in it is uncommitted. Its folder goes to the Trash (ignored files such as node_modules too; a worktree holding a .env file is skipped), then git forgets the worktree. Its commits stay in the repository. If you take the folder back out of the Trash you get the files, not a working git folder.",
                                           paths: [PlannedPath(path: w.path, size: w.bytes)], confirm: "Move to Trash")) else { return }
             guard beginMove() else { return }
             defer { endMove() }
             busy = "Moving to Trash…"
             let working = workingFolders, path = w.path
+            var forgotten = true
             let out = await ActionRunner.trash(ok, history: (w.path as NSString).lastPathComponent, check: { _ in
-                Scanners.worktreeRefusal(path, working: await working())
+                if let why = Scanners.worktreeRefusal(path, working: await working()) { return why }
+                return await Scanners.worktreeGitRefusal(path)
             })
             busy = nil
             if !out.moved.isEmpty {
-                _ = await Shell.sh("git -C \(Shell.quote(w.repo)) worktree prune 2>&1", timeout: 60)
+                // Only this one: `worktree prune` would also forget others whose folder is missing for now.
+                forgotten = await Shell.run("/usr/bin/env", ["git", "-C", w.repo, "worktree", "remove", w.path], timeout: 60).ok
                 dev?.worktrees.removeAll { $0.path == w.path }
                 devSelected.subtract((dev?.buildFolders ?? []).filter { $0.worktree == w.path }.map(\.path))
                 dev?.buildFolders.removeAll { $0.worktree == w.path }
             }
             Task { await refreshTrash() }
-            show(out.moved.isEmpty ? "Could not move it: \((out.skipped + out.failed).first?.why ?? "unknown")" : "Worktree moved to the Trash. Empty the Trash to free the space.")
+            show(out.moved.isEmpty ? "Could not move it: \((out.skipped + out.failed).first?.why ?? "unknown")" : "Worktree moved to the Trash. Empty the Trash to free the space." + (forgotten ? "" : " Git still lists it; run git worktree prune in that repository."))
         }
         history = History.load()
         save()
@@ -963,11 +990,19 @@ public final class BurrowModel {
 
     // MARK: Schedule
 
+    static func warning(unloaded: [Routine], outdated: [Routine]) -> String? {
+        func names(_ l: [Routine]) -> String { l.map(\.name).joined(separator: ", ") }
+        var says: [String] = []
+        if !outdated.isEmpty { says.append("Burrow couldn't update \(names(outdated)), so the older version still runs. Turn it off and on again in Schedule.") }
+        if !unloaded.isEmpty { says.append("Not loaded, so it won't run for now: \(names(unloaded)). Turn it on again in Schedule.") }
+        return says.isEmpty ? nil : says.joined(separator: " ")
+    }
+
     public func toggle(_ r: Routine) async {
         let on = routinesOn[r.id] ?? false
         busy = on ? "Turning off \(r.name)…" : "Turning on \(r.name)…"
         do {
-            if on { await Scheduler.turnOff(r); routinesOn[r.id] = false; show("\(r.name) is off.") }
+            if on { try await Scheduler.turnOff(r); routinesOn[r.id] = false; show("\(r.name) is off.") }
             else {
                 try await Scheduler.turnOn(r, when: when[r.id] ?? r.defaultWhen)
                 routinesOn[r.id] = true
@@ -985,7 +1020,7 @@ public final class BurrowModel {
         save()
         if routinesOn[r.id] == true {
             do { try await Scheduler.turnOn(r, when: w); show("Schedule updated. Next: \(w.nextText).") }
-            catch { show("Could not update: \(error.localizedDescription)") }
+            catch { routinesOn[r.id] = r.isOn; show("Could not update: \(error.localizedDescription)") }
         }
     }
 
