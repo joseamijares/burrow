@@ -165,9 +165,9 @@ public final class BurrowModel {
         moleVersion = v.version
         moleViaBrew = v.viaBrew
         for r in Routine.all { routinesOn[r.id] = r.isOn }
-        let unloaded = await Scheduler.refresh(when)
-        for r in unloaded { routinesOn[r.id] = false }
-        if !unloaded.isEmpty { show("macOS didn't load \(unloaded.map(\.name).joined(separator: ", ")), so it won't run for now. Turn it on again in Schedule.") }
+        let schedules = await Scheduler.refresh(when)
+        for r in schedules.unloaded { routinesOn[r.id] = false }
+        if let warning = Self.warning(unloaded: schedules.unloaded, outdated: schedules.outdated) { show(warning) }
         sweepPending = FileManager.default.fileExists(atPath: Paths.sweepPending.path)
         history = History.load()
         phase = .ready
@@ -989,6 +989,14 @@ public final class BurrowModel {
     }
 
     // MARK: Schedule
+
+    static func warning(unloaded: [Routine], outdated: [Routine]) -> String? {
+        func names(_ l: [Routine]) -> String { l.map(\.name).joined(separator: ", ") }
+        var says: [String] = []
+        if !outdated.isEmpty { says.append("Burrow couldn't update \(names(outdated)), so the older version still runs. Turn it off and on again in Schedule.") }
+        if !unloaded.isEmpty { says.append("Not loaded, so it won't run for now: \(names(unloaded)). Turn it on again in Schedule.") }
+        return says.isEmpty ? nil : says.joined(separator: " ")
+    }
 
     public func toggle(_ r: Routine) async {
         let on = routinesOn[r.id] ?? false

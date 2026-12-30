@@ -111,23 +111,27 @@ public enum Scheduler {
 
     /// Points routines that are on at this app's scripts. launchd keeps running the old path until
     /// it's told, so a changed one is loaded again, unless it's running right now (then next launch).
-    /// One that isn't loaded is tried again each launch. Returns those that still aren't.
+    /// One that isn't loaded, or couldn't be changed, is tried again each launch.
+    /// Returns those that aren't loaded, and those still running what they ran before.
     @discardableResult
-    public static func refresh(_ when: [String: When]) async -> [Routine] {
-        guard appStaysPut else { return [] }
-        var failed: [Routine] = []
+    public static func refresh(_ when: [String: When]) async -> (unloaded: [Routine], outdated: [Routine]) {
+        var unloaded: [Routine] = [], outdated: [Routine] = []
+        guard appStaysPut else { return (unloaded, outdated) }
         for r in Routine.all where r.isOn {
             guard let data = plist(for: r, when: when[r.id] ?? r.defaultWhen) else { continue }
             if same(data, try? Data(contentsOf: r.plistURL)) {
                 if await isLoaded(r) { continue }
             } else {
                 if await isRunning(r) { continue }
-                guard (try? data.write(to: r.plistURL, options: .atomic)) != nil else { continue }
+                guard (try? data.write(to: r.plistURL, options: .atomic)) != nil else {
+                    if await isLoaded(r) { outdated.append(r) } else { unloaded.append(r) }
+                    continue
+                }
             }
             // The old plist isn't put back: it could run a script without today's protections.
-            if await !load(r).ok { failed.append(r) }
+            if await !load(r).ok { unloaded.append(r) }
         }
-        return failed
+        return (unloaded, outdated)
     }
 
     static func isLoaded(_ r: Routine) async -> Bool {

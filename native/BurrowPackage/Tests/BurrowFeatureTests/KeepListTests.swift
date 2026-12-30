@@ -367,16 +367,33 @@ final class ScheduleReloadTests: XCTestCase {
         try Data().write(to: d.appendingPathComponent("broken")); try Data("state = waiting".utf8).write(to: d.appendingPathComponent("loaded"))
         for _ in 0..<2 {
             let failed = await Scheduler.refresh([:])
-            XCTAssertEqual(failed.map(\.id), [r.id], "reported, and tried again although the file is already the new one")
+            XCTAssertEqual(failed.unloaded.map(\.id), [r.id], "reported, and tried again although the file is already the new one")
             XCTAssertTrue(Scheduler.same(new, try Data(contentsOf: r.plistURL)))
         }
         try FileManager.default.removeItem(at: d.appendingPathComponent("broken"))
         let fixed = await Scheduler.refresh([:])
-        XCTAssertTrue(fixed.isEmpty)
+        XCTAssertTrue(fixed.unloaded.isEmpty && fixed.outdated.isEmpty)
         XCTAssertTrue(exists("loaded"))
         try FileManager.default.removeItem(at: d.appendingPathComponent("calls"))
         _ = await Scheduler.refresh([:])
         XCTAssertEqual(try String(contentsOf: d.appendingPathComponent("calls"), encoding: .utf8), "print\n", "a loaded one is left alone")
+    }
+
+    @MainActor func testSaysWhenTheOldVersionStillRuns() async throws {
+        let r = Routine.all[0]
+        try XCTUnwrap(Scheduler.plist(for: r, when: When(kind: .weekly, weekday: 3, day: 1, hour: 5, minute: 0))).write(to: r.plistURL)
+        try Data("state = waiting".utf8).write(to: d.appendingPathComponent("loaded"))
+        chmod(Paths.launchAgents.path, 0o555)
+        defer { chmod(Paths.launchAgents.path, 0o755) }
+        let old = await Scheduler.refresh([:])
+        XCTAssertEqual(old.outdated.map(\.id), [r.id])
+        XCTAssertTrue(old.unloaded.isEmpty && exists("loaded"))
+        XCTAssertTrue(BurrowModel.warning(unloaded: old.unloaded, outdated: old.outdated)?.contains("older version still runs") ?? false)
+        try FileManager.default.removeItem(at: d.appendingPathComponent("loaded"))
+        let off = await Scheduler.refresh([:])
+        XCTAssertEqual(off.unloaded.map(\.id), [r.id], "nothing runs, so it isn't shown as on")
+        XCTAssertTrue(off.outdated.isEmpty)
+        XCTAssertNil(BurrowModel.warning(unloaded: [], outdated: []))
     }
 
     func testARunningRoutineIsLeftAlone() async throws {
@@ -384,7 +401,7 @@ final class ScheduleReloadTests: XCTestCase {
         try old.write(to: r.plistURL)
         try Data("\tpid = 42\n".utf8).write(to: d.appendingPathComponent("loaded"))
         let failed = await Scheduler.refresh([:])
-        XCTAssertTrue(failed.isEmpty)
+        XCTAssertTrue(failed.unloaded.isEmpty && failed.outdated.isEmpty)
         XCTAssertTrue(Scheduler.same(old, try Data(contentsOf: r.plistURL)))
         do { try await Scheduler.turnOff(r); XCTFail("stopped a running clean") } catch {}
         XCTAssertTrue(r.isOn && exists("loaded"))
